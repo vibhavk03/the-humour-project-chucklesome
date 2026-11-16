@@ -76,7 +76,7 @@ export const STUDY_RATING_CHOICES = [
 
 // The voting experience is binary. Normalize the older enum labels on read so
 // historical records use the same two categories without rewriting saved data.
-function studyRatingCategory(value: string): 'funny' | 'not funny' | null {
+export function studyRatingCategory(value: string): 'funny' | 'not funny' | null {
   switch (value.trim().toLowerCase()) {
     case 'funny':
     case 'very funny':

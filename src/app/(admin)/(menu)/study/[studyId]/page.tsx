@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import DedupeReview from "@/components/study/DedupeReview";
 import StudyResults from "@/components/study/StudyResults";
+import StudyParticipantBehavior from "@/components/study/StudyParticipantBehavior";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CopyStudyLinkButton } from "@/components/study/CopyStudyLinkButton";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -718,7 +719,11 @@ export default function StudyDetailPage() {
         <TabsList aria-label="Study views">
           <TabsTrigger value="captions">Captions</TabsTrigger>
           <TabsTrigger value="results" disabled={!study || study.id !== studyId}>Results</TabsTrigger>
+          <TabsTrigger value="participants" disabled={!study || study.id !== studyId}>Participants</TabsTrigger>
         </TabsList>
+        <TabsContent value="participants">
+          {study && study.id === studyId && <StudyParticipantBehavior key={study.id} studyId={study.id} />}
+        </TabsContent>
         <TabsContent value="results">
           {study && study.id === studyId && <StudyResults key={study.id} studyId={study.id} />}
         </TabsContent>
