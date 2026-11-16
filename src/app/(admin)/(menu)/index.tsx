@@ -58,6 +58,7 @@ import QuickStudyPage from './study-quick/page';
 import ExperimentsPage from './experiments/page';
 import BugReports from './bug-reports/page';
 import ReportedCaptionsPage from './reported-captions/page';
+import CaptionLeaderboardsPage from './caption-leaderboards/page';
 import TermsPage from './terms/page';
 import TermTypesPage from './term-types/page';
 import AllowedDomainsPage from './allowed-domains/page';
@@ -140,6 +141,7 @@ export default function Menu() {
     { label: 'Reported Images', value: 'reported-images', category: 'Moderation' },
     { label: 'Caption Examples', value: 'caption-examples', category: 'Moderation' },
     { label: 'Caption Jobs', value: 'caption-jobs', category: 'AI Tools' },
+    { label: 'Caption Leaderboard', value: 'caption-leaderboards', category: 'Content' },
     { label: 'Caption Requests', value: 'caption-requests', category: 'Moderation' },
     { label: 'Demographic Questions', value: 'demographics', category: 'Demographics' },
     { label: 'Demographic Answers', value: 'demographics-answers', category: 'Demographics' },
@@ -301,6 +303,7 @@ export default function Menu() {
     if (pathname.includes('study-caption-mappings')) return 'study-caption-mappings';
     if (pathname.startsWith('/study-image-set/')) return 'study-image-sets';
     if (pathname.includes('study-image-sets')) return 'study-image-sets';
+    if (pathname.startsWith('/caption-leaderboards')) return 'caption-leaderboards';
     if (pathname === '/caption-jobs' || pathname.startsWith('/caption-job/')) return 'caption-jobs';
     if (pathname.startsWith('/caption-request/')) return 'caption-requests';
     if (pathname.includes('caption-requests')) return 'caption-requests';
@@ -686,6 +689,9 @@ export default function Menu() {
               </TabsContent>
               <TabsContent value="qr-generator">
                 <QRGeneratorPage />
+              </TabsContent>
+              <TabsContent value="caption-leaderboards">
+                <CaptionLeaderboardsPage />
               </TabsContent>
               <TabsContent value="reported-captions">
                 <ReportedCaptionsPage />

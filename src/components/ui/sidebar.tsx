@@ -87,6 +87,7 @@ const NAV: Item[] = [
     icon: <Sticker className="h-4 w-4" />,
     children: [
       { label: 'Captions', href: '/captions' },
+      { label: 'Leaderboard', href: '/caption-leaderboards' },
       { label: 'Caption Jobs', href: '/caption-jobs' },
       { label: 'Caption Requests', href: '/caption-requests' },
       { label: 'Caption Examples', href: '/caption-examples' },
