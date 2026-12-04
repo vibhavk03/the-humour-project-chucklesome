@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/tooltip'
 import { Info } from 'lucide-react'
 import CaptionThumbnail from '@/components/study/CaptionThumbnail'
+import LikeSplit from '@/components/LikeSplit'
 import { useToast } from '@/hooks/use-toast'
 import {
   CaptionLeaderboardsService,
@@ -33,36 +34,6 @@ const SORT_CAPTIONS: Record<LeaderboardSort, string> = {
   likes: 'Captions sorted by likes descending, then total votes descending.',
   dislikes:
     'Captions sorted by dislikes descending, then total votes descending.',
-}
-
-function LikeSplit({ row }: { row: LeaderboardRow }) {
-  if (row.likePercent === null)
-    return <span className="text-muted-foreground">—</span>
-  const likes = Math.round(row.likePercent)
-  return (
-    <div className="min-w-36 space-y-1">
-      <div
-        className="flex h-2 overflow-hidden rounded-full bg-muted"
-        role="img"
-        aria-label={`${row.likePercent.toFixed(1)}% likes`}
-      >
-        <div
-          className="bg-emerald-500 transition-all duration-500"
-          style={{ width: `${row.likePercent}%` }}
-        />
-        <div
-          className="bg-rose-500 transition-all duration-500"
-          style={{ width: `${100 - row.likePercent}%` }}
-        />
-      </div>
-      <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
-        <span>
-          {row.likes?.toLocaleString()} likes · {likes}%
-        </span>
-        <span>{row.dislikes?.toLocaleString()} dislikes</span>
-      </div>
-    </div>
-  )
 }
 
 export default function CaptionLeaderboardsPage() {
@@ -336,7 +307,13 @@ export default function CaptionLeaderboardsPage() {
                       {row.totalVotes.toLocaleString()}
                     </td>
                     <td>
-                      <LikeSplit row={row} />
+                      <LikeSplit
+                        percent={row.likePercent}
+                        positive={row.likes}
+                        negative={row.dislikes}
+                        positiveLabel="likes"
+                        negativeLabel="dislikes"
+                      />
                     </td>
                     <td className="text-right tabular-nums">
                       {row.controversyScore === null

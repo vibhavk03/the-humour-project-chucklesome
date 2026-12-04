@@ -4,6 +4,9 @@ import type { Database } from '@/types/supabase'
 type VoteRow = Database['public']['Tables']['study_caption_vote_events']['Row']
 export type StudyRating = Pick<VoteRow,
   'id' | 'caption_id' | 'profile_id' | 'study_caption_mapping_id' | 'vote_value' | 'created_datetime_utc'>
+// A participant moving past a caption, whether they liked it or skipped it.
+export type StudyView = Pick<Database['public']['Tables']['study_caption_navigation_events']['Row'],
+  'caption_id' | 'profile_id' | 'study_caption_mapping_id'>
 export type ResultCaption = {
   id: number
   caption_id: string
@@ -24,7 +27,18 @@ export type CaptionResult = {
   imageDescription: string | null
   flavor: string
   totalRatings: number
+  // Share of ratings given that were Funny (used by the overview distribution).
   funnyPercent: number | null
+  // Leaderboard metrics use everyone who saw the caption as the denominator.
+  // Participants can only like or skip, so a view without a Funny rating
+  // (a skip, or a historical Not funny rating) counts as Not funny.
+  viewers: number
+  funny: number
+  notFunny: number
+  funnyOfViewersPercent: number | null
+  // 0 = viewers evenly split between Funny and Not funny, 1 = every viewer agreed.
+  // Same scale as the global leaderboard's controversy_score.
+  splitScore: number | null
   attribution: FlavorAttribution
 }
 
@@ -95,6 +109,8 @@ export function studyRatingCategory(value: string): 'funny' | 'not funny' | null
 
 export type StudyAnalytics = {
   rows: CaptionResult[]
+  // false when navigation events could not be loaded: viewers then only counts raters.
+  viewsAvailable: boolean
   opportunities: {
     availableCaptions: number
     observedParticipants: number
@@ -126,12 +142,17 @@ export type StudyAnalytics = {
 
 // Events are scoped through their mapping, rather than through the caption:
 // a caption can occur in multiple studies. Collapse across duplicate mappings.
-function latestStudyRatings(captions: ResultCaption[], ratings: StudyRating[]): StudyRating[] {
+function inStudy(captions: ResultCaption[]) {
   const mappings = new Map(captions.map(caption => [caption.id, caption.caption_id]))
+  return (event: { study_caption_mapping_id: number | null; caption_id: string }) =>
+    event.study_caption_mapping_id !== null && mappings.get(event.study_caption_mapping_id) === event.caption_id
+}
+
+function latestStudyRatings(captions: ResultCaption[], ratings: StudyRating[]): StudyRating[] {
+  const belongs = inStudy(captions)
   const latest = new Map<string, Map<string, StudyRating>>()
   for (const rating of ratings) {
-    if (rating.study_caption_mapping_id === null ||
-      mappings.get(rating.study_caption_mapping_id) !== rating.caption_id) continue
+    if (!belongs(rating)) continue
     const participants = latest.get(rating.caption_id) ?? new Map<string, StudyRating>()
     const previous = participants.get(rating.profile_id)
     const time = Date.parse(rating.created_datetime_utc)
@@ -144,17 +165,29 @@ function latestStudyRatings(captions: ResultCaption[], ratings: StudyRating[]): 
   return [...latest.values()].flatMap(participants => [...participants.values()])
 }
 
-function leaderboardFromLatest(captions: ResultCaption[], ratings: StudyRating[]): CaptionResult[] {
+function leaderboardFromLatest(captions: ResultCaption[], ratings: StudyRating[], views: StudyView[]): CaptionResult[] {
   const byCaption = new Map<string, StudyRating[]>()
+  const viewersByCaption = new Map<string, Set<string>>()
+  const addViewer = (captionId: string, profileId: string) => {
+    const viewers = viewersByCaption.get(captionId) ?? new Set<string>()
+    viewers.add(profileId)
+    viewersByCaption.set(captionId, viewers)
+  }
   for (const rating of ratings) {
     const votes = byCaption.get(rating.caption_id) ?? []
     votes.push(rating)
     byCaption.set(rating.caption_id, votes)
+    // Anyone who rated a caption saw it, even if no navigation event was logged.
+    addViewer(rating.caption_id, rating.profile_id)
   }
+  const belongs = inStudy(captions)
+  for (const view of views) if (belongs(view)) addViewer(view.caption_id, view.profile_id)
   const uniqueCaptions = new Map(captions.map(caption => [caption.caption_id, caption]))
   return [...uniqueCaptions.values()].map(caption => {
     const votes = byCaption.get(caption.caption_id) ?? []
     const funny = votes.filter(vote => studyRatingCategory(vote.vote_value) === 'funny').length
+    const viewers = viewersByCaption.get(caption.caption_id)?.size ?? 0
+    const notFunny = viewers - funny
     const attribution = resolveStudyFlavor(caption.captions)
     return {
       captionId: caption.caption_id,
@@ -166,13 +199,44 @@ function leaderboardFromLatest(captions: ResultCaption[], ratings: StudyRating[]
       attribution,
       totalRatings: votes.length,
       funnyPercent: votes.length ? funny / votes.length * 100 : null,
+      viewers,
+      funny,
+      notFunny,
+      funnyOfViewersPercent: viewers ? funny / viewers * 100 : null,
+      splitScore: viewers ? Math.abs(funny - notFunny) / viewers : null,
     }
   }).sort((a, b) => (b.funnyPercent ?? -1) - (a.funnyPercent ?? -1) ||
     b.totalRatings - a.totalRatings || a.captionId.localeCompare(b.captionId))
 }
 
-export function buildStudyLeaderboard(captions: ResultCaption[], ratings: StudyRating[]): CaptionResult[] {
-  return leaderboardFromLatest(captions, latestStudyRatings(captions, ratings))
+export function buildStudyLeaderboard(captions: ResultCaption[], ratings: StudyRating[], views: StudyView[] = []): CaptionResult[] {
+  return leaderboardFromLatest(captions, latestStudyRatings(captions, ratings), views)
+}
+
+export type StudyLeaderboardSort = 'split' | 'views' | 'funny' | 'notFunny'
+
+export const STUDY_SORT_OPTIONS: Array<{ value: StudyLeaderboardSort; label: string; description: string }> = [
+  { value: 'split', label: 'Most split', description: 'Captions whose viewers were most evenly split between Funny and Not funny.' },
+  { value: 'views', label: 'Most viewed', description: 'Captions seen by the most participants in this study.' },
+  { value: 'funny', label: 'Most funny', description: 'Captions with the highest share of viewers rating them Funny.' },
+  { value: 'notFunny', label: 'Most not funny', description: 'Captions with the highest share of viewers skipping them or rating them Not funny.' },
+]
+
+export const STUDY_MIN_VIEW_OPTIONS = [1, 5, 10, 20] as const
+
+const notFunnyPercent = (row: CaptionResult) => row.viewers ? row.notFunny / row.viewers * 100 : -1
+const ascNullsLast = (a: number | null, b: number | null) => (a ?? Infinity) - (b ?? Infinity)
+
+// Client-side, since every event for the study is already loaded. Ties end on caption ID.
+export function sortStudyLeaderboard(rows: CaptionResult[], sort: StudyLeaderboardSort): CaptionResult[] {
+  const compare = {
+    split: (a: CaptionResult, b: CaptionResult) => ascNullsLast(a.splitScore, b.splitScore) || b.viewers - a.viewers,
+    views: (a: CaptionResult, b: CaptionResult) => b.viewers - a.viewers || ascNullsLast(a.splitScore, b.splitScore),
+    funny: (a: CaptionResult, b: CaptionResult) =>
+      (b.funnyOfViewersPercent ?? -1) - (a.funnyOfViewersPercent ?? -1) || b.viewers - a.viewers,
+    notFunny: (a: CaptionResult, b: CaptionResult) => notFunnyPercent(b) - notFunnyPercent(a) || b.viewers - a.viewers,
+  }[sort]
+  return [...rows].sort((a, b) => compare(a, b) || a.captionId.localeCompare(b.captionId))
 }
 
 function ratingDistribution(ratings: StudyRating[]): RatingDistribution {
@@ -189,9 +253,11 @@ function ratingDistribution(ratings: StudyRating[]): RatingDistribution {
 
 // Participation IDs add recorded starters who have not submitted any ratings.
 // null means participation could not be loaded; do not invent a denominator.
-export function buildStudyAnalytics(captions: ResultCaption[], ratings: StudyRating[], participationIds: string[] | null = []): StudyAnalytics {
+// views: navigation events (likes and skips); null means they could not be loaded.
+export function buildStudyAnalytics(captions: ResultCaption[], ratings: StudyRating[],
+  participationIds: string[] | null = [], views: StudyView[] | null = []): StudyAnalytics {
   const latest = latestStudyRatings(captions, ratings)
-  const rows = leaderboardFromLatest(captions, latest)
+  const rows = leaderboardFromLatest(captions, latest, views ?? [])
   const counts = rows.map(row => row.totalRatings).sort((a, b) => a - b)
   const totalRatings = latest.length
   const participants = new Set([...latest.map(rating => rating.profile_id), ...(participationIds ?? [])])
@@ -222,6 +288,7 @@ export function buildStudyAnalytics(captions: ResultCaption[], ratings: StudyRat
   const middle = Math.floor(counts.length / 2)
   return {
     rows,
+    viewsAvailable: views !== null,
     opportunities: {
       availableCaptions: rows.length,
       observedParticipants: participants.size,
@@ -332,7 +399,24 @@ export const StudyResultsService = {
       // An unsuccessful read must not masquerade as an empty participant cohort.
       participationIds = null
     }
+    let views: StudyView[] | null = []
+    try {
+      for (let offset = 0; ; offset += PAGE_SIZE) {
+        signal.throwIfAborted()
+        const { data, error } = await supabase.from('study_caption_navigation_events')
+          .select('caption_id, profile_id, study_caption_mapping_id, study_caption_mappings!inner(study_id)')
+          .eq('study_caption_mappings.study_id', studyId)
+          .order('id').range(offset, offset + PAGE_SIZE - 1).abortSignal(signal)
+        if (error) throw error
+        views.push(...(data ?? []))
+        if (!data || data.length < PAGE_SIZE) break
+      }
+    } catch {
+      signal.throwIfAborted()
+      // Without navigation events, viewers falls back to participants who rated.
+      views = null
+    }
     signal.throwIfAborted()
-    return buildStudyAnalytics(captions, ratings, participationIds)
+    return buildStudyAnalytics(captions, ratings, participationIds, views)
   },
 }
