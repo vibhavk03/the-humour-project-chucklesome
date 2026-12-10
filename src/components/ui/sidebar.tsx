@@ -155,6 +155,7 @@ const NAV: Item[] = [
     label: 'Demographics',
     icon: <ContactRound className="h-4 w-4" />,
     children: [
+      { label: 'Overview', href: '/demographics/overview' },
       { label: 'Questions', href: '/demographics' },
       { label: 'Answers', href: '/demographics/answers' },
       { label: 'Question–Answer Mapping', href: '/demographics/mappings' },

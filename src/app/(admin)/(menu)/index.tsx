@@ -76,6 +76,7 @@ import DemographicsPage from './demographics/page'
 import DemographicAnswersPage from './demographics/answers/page'
 import DemographicMappingsPage from './demographics/mappings/page'
 import DemographicResponsesPage from './demographics/responses/page'
+import DemographicsOverviewPage from './demographics/overview/page'
 
 export default function Menu() {
   const pathname = usePathname();
@@ -143,6 +144,7 @@ export default function Menu() {
     { label: 'Caption Jobs', value: 'caption-jobs', category: 'AI Tools' },
     { label: 'Caption Leaderboard', value: 'caption-leaderboards', category: 'Content' },
     { label: 'Caption Requests', value: 'caption-requests', category: 'Moderation' },
+    { label: 'Demographics Overview', value: 'demographics-overview', category: 'Demographics' },
     { label: 'Demographic Questions', value: 'demographics', category: 'Demographics' },
     { label: 'Demographic Answers', value: 'demographics-answers', category: 'Demographics' },
     { label: 'Demographic Mappings', value: 'demographics-mappings', category: 'Demographics' },
@@ -245,6 +247,7 @@ export default function Menu() {
       case 'reported-images': path = '/reported-images'; break;
       case 'caption-examples': path = '/caption-examples'; break;
       case 'caption-requests': path = '/caption-requests'; break;
+      case 'demographics-overview': path = '/demographics/overview'; break;
       case 'demographics': path = '/demographics'; break;
       case 'demographics-answers': path = '/demographics/answers'; break;
       case 'demographics-mappings': path = '/demographics/mappings'; break;
@@ -661,7 +664,9 @@ export default function Menu() {
               </TabsContent>
 
               <TabsContent value="demographics">
-                {pathname === '/demographics/answers' ? (
+                {pathname === '/demographics/overview' ? (
+                  <DemographicsOverviewPage />
+                ) : pathname === '/demographics/answers' ? (
                   <DemographicAnswersPage />
                 ) : pathname === '/demographics/mappings' ? (
                   <DemographicMappingsPage />

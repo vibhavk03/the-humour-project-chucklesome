@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   ArrowUp,
   CheckCircle2,
+  ContactRound,
   ExternalLink,
   Search,
   Trash2,
@@ -560,10 +561,23 @@ export default function StudyDetailPage() {
             Review study details and associated captions.
           </p>
         </div>
-        <Button variant="outline" onClick={() => router.push("/studies")}>
-          <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Studies
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {studyId ? (
+            <Button
+              variant="outline"
+              onClick={() =>
+                router.push(`/demographics/overview?study=${studyId}`)
+              }
+            >
+              <ContactRound className="h-4 w-4 mr-2" />
+              View participant demographics
+            </Button>
+          ) : null}
+          <Button variant="outline" onClick={() => router.push("/studies")}>
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            Back to Studies
+          </Button>
+        </div>
       </div>
 
       <Card className="animate-in fade-in-0 slide-in-from-bottom-2">
