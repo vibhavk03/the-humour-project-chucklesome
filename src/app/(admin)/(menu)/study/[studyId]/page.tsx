@@ -581,15 +581,34 @@ export default function StudyDetailPage() {
       </div>
 
       <Card className="animate-in fade-in-0 slide-in-from-bottom-2">
-        <CardContent className="p-4 space-y-4">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div>
-              <CardTitle>Study Details</CardTitle>
-              <CardDescription>Study metadata and timeline.</CardDescription>
+        <CardContent className="p-5 space-y-5">
+          {isLoadingStudy ? (
+            <div className="py-10 text-center">
+              <div className="h-6 w-6 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+              <p className="text-sm text-muted-foreground">Loading study...</p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              {study ? (
-                <div className="flex items-center gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+          ) : !study ? (
+            <div className="space-y-1">
+              <CardTitle>Study Details</CardTitle>
+              <p className="text-sm text-muted-foreground">No study details available for this id.</p>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    <span className="font-sans">Study #{study.id}</span>
+                    {shownStatus ? (
+                      <Badge variant={shownStatus.variant} className="font-sans normal-case tracking-normal">
+                        {shownStatus.label}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <CardTitle className="break-words text-xl leading-snug">
+                    {study.slug || `Study ${study.id}`}
+                  </CardTitle>
+                </div>
+                <div className="flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
                   <Switch
                     checked={!study.is_private}
                     disabled={isUpdatingPrivacy}
@@ -605,126 +624,35 @@ export default function StudyDetailPage() {
                     </p>
                   </div>
                 </div>
-              ) : null}
-              {shownStatus ? (
-                <div className="space-y-1">
-                  <Badge variant={shownStatus.variant} className="font-sans">
-                    {shownStatus.label}
-                  </Badge>
-                  <p className="max-w-[260px] text-xs text-muted-foreground">
-                    {shownStatus.description}
-                  </p>
-                </div>
-              ) : null}
-              <Badge variant="secondary" className="font-sans">
-                {study ? getStudyLabel(study) : "Study"}
-              </Badge>
-            </div>
-          </div>
-          {isLoadingStudy ? (
-            <div className="py-10 text-center">
-              <div className="h-6 w-6 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-              <p className="text-sm text-muted-foreground">Loading study...</p>
-            </div>
-          ) : !study ? (
-            <div className="py-6 text-sm text-muted-foreground">
-              No study details available for this id.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Id
-                </p>
-                <p className="font-sans font-medium">{study.id}</p>
               </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Slug
-                </p>
-                <p className="font-medium">{study.slug || "-"}</p>
+
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-xs uppercase tracking-wide text-muted-foreground">Public study</span>
+                <a
+                  href={getStudySiteUrl(study.id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-blue-700 underline underline-offset-4 hover:text-blue-800"
+                >
+                  {STUDY_SITE_HOST}/study/{study.id}
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+                <CopyStudyLinkButton url={getStudySiteUrl(study.id)} />
               </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Public study
-                </p>
-                <div className="flex items-center gap-1">
-                  <a
-                    href={getStudySiteUrl(study.id)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-blue-700 underline underline-offset-4 hover:text-blue-800"
-                  >
-                    {STUDY_SITE_HOST}/study/{study.id}
-                    <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                  </a>
-                  <CopyStudyLinkButton url={getStudySiteUrl(study.id)} />
-                </div>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Description
-                </p>
-                <p className="text-muted-foreground">
-                  {study.description || "-"}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Shown
-                </p>
-                {shownStatus ? (
-                  <div className="space-y-1">
-                    <Badge variant={shownStatus.variant} className="font-sans">
-                      {shownStatus.label}
-                    </Badge>
-                    <p className="text-xs text-muted-foreground">{shownStatus.description}</p>
+
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {[
+                  { label: "Start", value: study.start_datetime_utc },
+                  { label: "End", value: study.end_datetime_utc },
+                  { label: "Created", value: study.created_datetime_utc },
+                ].map(({ label, value }) => (
+                  <div key={label} className="space-y-1 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+                    <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
+                    <dd className="text-sm font-medium">{formatDateTime(value, timeZone)}</dd>
                   </div>
-                ) : (
-                  "-"
-                )}
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Created
-                </p>
-                <p className="text-muted-foreground">
-                  {formatDateTime(study.created_datetime_utc, timeZone)}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Start
-                </p>
-                <p className="text-muted-foreground">
-                  {formatDateTime(study.start_datetime_utc, timeZone)}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  End
-                </p>
-                <p className="text-muted-foreground">
-                  {formatDateTime(study.end_datetime_utc, timeZone)}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Study Link
-                </p>
-                <div className="flex items-center gap-1">
-                  <a
-                    href={getStudySiteUrl(study.id)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-block text-primary underline underline-offset-4 hover:text-primary/80"
-                  >
-                    {STUDY_SITE_HOST}/study/{study.id}
-                  </a>
-                  <CopyStudyLinkButton url={getStudySiteUrl(study.id)} />
-                </div>
-              </div>
-            </div>
+                ))}
+              </dl>
+            </>
           )}
         </CardContent>
       </Card>

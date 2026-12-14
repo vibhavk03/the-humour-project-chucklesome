@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { from, query } = vi.hoisted(() => {
-  const query = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), range: vi.fn(), abortSignal: vi.fn() }
+  const query = { select: vi.fn(), eq: vi.fn(), in: vi.fn(), order: vi.fn(), range: vi.fn(), abortSignal: vi.fn() }
   return { from: vi.fn(), query }
 })
 vi.mock('@/utils/supabase/client', () => ({ supabase: { from } }))
-import { buildStudyAnalytics, buildStudyLeaderboard, resolveStudyFlavor, sortStudyLeaderboard, StudyResultsService, type ResultCaption, type StudyRating, type StudyView } from './study-results.service'
+import { buildStudyAnalytics, captionFunnyStats, buildStudyLeaderboard, resolveStudyFlavor, sortStudyLeaderboard, StudyResultsService, type ResultCaption, type StudyRating, type StudyView } from './study-results.service'
 
 const caption = (id: number, captionId = `caption-${id}`): ResultCaption => ({
   id, caption_id: captionId,
@@ -196,10 +196,10 @@ describe('study leaderboard sorting', () => {
 
   it('uses viewers as the denominator and counts skips as Not funny', () => {
     const byId = new Map(rows().map(row => [row.captionId, row]))
-    expect(byId.get('caption-1')).toMatchObject({ viewers: 4, funny: 2, notFunny: 2, funnyOfViewersPercent: 50, splitScore: 0 })
-    expect(byId.get('caption-2')).toMatchObject({ viewers: 3, funny: 3, notFunny: 0, funnyOfViewersPercent: 100, splitScore: 1 })
-    expect(byId.get('caption-4')).toMatchObject({ viewers: 2, funny: 0, notFunny: 2, funnyOfViewersPercent: 0, splitScore: 1 })
-    expect(byId.get('caption-5')).toMatchObject({ viewers: 0, funny: 0, notFunny: 0, funnyOfViewersPercent: null, splitScore: null })
+    expect(byId.get('caption-1')).toMatchObject({ viewers: 4, funny: 2, notFunny: 2, funnyOfViewersPercent: 50 })
+    expect(byId.get('caption-2')).toMatchObject({ viewers: 3, funny: 3, notFunny: 0, funnyOfViewersPercent: 100 })
+    expect(byId.get('caption-4')).toMatchObject({ viewers: 2, funny: 0, notFunny: 2, funnyOfViewersPercent: 0 })
+    expect(byId.get('caption-5')).toMatchObject({ viewers: 0, funny: 0, notFunny: 0, funnyOfViewersPercent: null })
     // Funny % of ratings is unchanged for the overview: every rating on caption-1 was Funny.
     expect(byId.get('caption-1')).toMatchObject({ totalRatings: 2, funnyPercent: 100 })
   })
@@ -220,7 +220,7 @@ describe('study leaderboard sorting', () => {
     expect(order('split')).toEqual(['caption-1', 'caption-3', 'caption-2', 'caption-4', 'caption-5'])
   })
 
-  it('ranks by viewers, then split score', () => {
+  it('ranks by viewers, then Funny share', () => {
     expect(order('views')).toEqual(['caption-1', 'caption-2', 'caption-3', 'caption-4', 'caption-5'])
   })
 
@@ -232,12 +232,26 @@ describe('study leaderboard sorting', () => {
   it('does not mutate its input', () => {
     const input = rows()
     const before = input.map(row => row.captionId)
-    sortStudyLeaderboard(input, 'split')
+    sortStudyLeaderboard(input, 'views')
     expect(input.map(row => row.captionId)).toEqual(before)
   })
 })
 
 describe('study overview', () => {
+  it('drops excluded participants from ratings, views and participation', () => {
+    const ratings = [vote(1, 1, 'funny'), vote(2, 1, 'funny', { profile_id: 'flagged' })]
+    const views = [
+      { caption_id: 'caption-1', profile_id: 'participant-1', study_caption_mapping_id: 1 },
+      { caption_id: 'caption-1', profile_id: 'flagged', study_caption_mapping_id: 1 },
+      { caption_id: 'caption-1', profile_id: 'skipper', study_caption_mapping_id: 1 },
+    ]
+    const all = buildStudyAnalytics([caption(1)], ratings, ['participant-1', 'flagged', 'skipper'], views)
+    const cleaned = buildStudyAnalytics([caption(1)], ratings, ['participant-1', 'flagged', 'skipper'], views, new Set(['flagged']))
+    expect(all.rows[0]).toMatchObject({ viewers: 3, funny: 2 })
+    expect(cleaned.rows[0]).toMatchObject({ viewers: 2, funny: 1, funnyOfViewersPercent: 50 })
+    expect(cleaned.opportunities.observedParticipants).toBe(2)
+  })
+
   it('uses the same latest ratings for participants, coverage, distribution and the leaderboard', () => {
     const analytics = buildStudyAnalytics([caption(1), caption(2), caption(3), caption(4, 'caption-1')], [
       vote(1, 1, 'meh'),
@@ -363,40 +377,33 @@ describe('study rating opportunities', () => {
 beforeEach(() => {
   vi.resetAllMocks()
   from.mockReturnValue(query)
-  for (const method of ['select', 'eq', 'order', 'range'] as const) query[method].mockReturnValue(query)
+  for (const method of ['select', 'eq', 'in', 'order', 'range'] as const) query[method].mockReturnValue(query)
 })
 
 describe('StudyResultsService', () => {
-  it('counts study-linked events on the server and preserves zero counts', async () => {
-    query.abortSignal.mockResolvedValueOnce({ count: 55738, error: null })
-      .mockResolvedValueOnce({ count: 0, error: null })
+  it('counts study-linked events in one batched query and preserves zero counts', async () => {
+    const mapping = (id: number, studyId: number, count: number) => ({ id, study_id: studyId, study_caption_vote_events: [{ count }] })
+    query.abortSignal.mockResolvedValueOnce({ data: [mapping(1, 3, 50000), mapping(2, 3, 5738), mapping(3, 113, 0)], error: null })
     const signal = new AbortController().signal
-    await expect(StudyResultsService.getEventCounts([3, 113, 3], signal)).resolves.toEqual({ 3: 55738, 113: 0 })
-    expect(query.select).toHaveBeenCalledWith('id, study_caption_mappings!inner(study_id)', { count: 'exact', head: true })
-    expect(query.eq.mock.calls).toEqual([['study_caption_mappings.study_id', 3], ['study_caption_mappings.study_id', 113]])
+    await expect(StudyResultsService.getEventCounts([3, 113, 3, 114], signal)).resolves.toEqual({ 3: 55738, 113: 0, 114: 0 })
+    expect(from).toHaveBeenCalledTimes(1)
+    expect(query.select).toHaveBeenCalledWith('id, study_id, study_caption_vote_events(count)')
+    expect(query.in).toHaveBeenCalledWith('study_id', [3, 113, 114])
     expect(query.abortSignal).toHaveBeenCalledWith(signal)
-    expect(query.range).not.toHaveBeenCalled()
   })
 
-  it('bounds parallel count requests for larger study lists', async () => {
-    let active = 0
-    let maximum = 0
-    query.abortSignal.mockImplementation(async () => {
-      active++
-      maximum = Math.max(maximum, active)
-      await Promise.resolve()
-      active--
-      return { count: 1, error: null }
-    })
-    const counts = await StudyResultsService.getEventCounts([1, 2, 3, 4, 5, 6, 7], new AbortController().signal)
-    expect(maximum).toBe(4)
-    expect(Object.keys(counts)).toHaveLength(7)
+  it('paginates mappings beyond the database row limit', async () => {
+    const page = Array.from({ length: 500 }, (_, i) => ({ id: i + 1, study_id: 1, study_caption_vote_events: [{ count: 2 }] }))
+    query.abortSignal.mockResolvedValueOnce({ data: page, error: null })
+      .mockResolvedValueOnce({ data: [{ id: 501, study_id: 2, study_caption_vote_events: [{ count: 7 }] }], error: null })
+    await expect(StudyResultsService.getEventCounts([1, 2], new AbortController().signal)).resolves.toEqual({ 1: 1000, 2: 7 })
+    expect(query.range.mock.calls).toEqual([[0, 499], [500, 999]])
   })
 
   it('does not turn a failed or missing count into zero', async () => {
-    query.abortSignal.mockResolvedValueOnce({ count: null, error: { message: 'permission denied' } })
+    query.abortSignal.mockResolvedValueOnce({ data: null, error: { message: 'permission denied' } })
     await expect(StudyResultsService.getEventCounts([3], new AbortController().signal)).rejects.toThrow('permission denied')
-    query.abortSignal.mockResolvedValueOnce({ count: null, error: null })
+    query.abortSignal.mockResolvedValueOnce({ data: [{ id: 1, study_id: 3, study_caption_vote_events: [] }], error: null })
     await expect(StudyResultsService.getEventCounts([3], new AbortController().signal)).rejects.toThrow('did not return a rating count')
   })
 
@@ -500,5 +507,22 @@ describe('StudyResultsService', () => {
     controller.abort()
     await expect(StudyResultsService.get(7, controller.signal)).rejects.toThrow()
     expect(from).not.toHaveBeenCalled()
+  })
+})
+
+describe('captionFunnyStats', () => {
+  it('counts the latest rating per participant and study against everyone who saw it', () => {
+    const stats = captionFunnyStats([
+      vote(1, 1, 'meh', { profile_id: 'a', created_datetime_utc: '2026-11-05T12:00:00Z' }),
+      vote(2, 1, 'funny', { profile_id: 'a', created_datetime_utc: '2026-11-05T12:01:00Z' }),
+      vote(3, 2, 'funny', { profile_id: 'b' }),
+      vote(4, null, 'funny', { profile_id: 'c' }),
+    ], [
+      { profile_id: 'a', study_caption_mapping_id: 1 },
+      { profile_id: 'd', study_caption_mapping_id: 1 },
+      { profile_id: 'e', study_caption_mapping_id: 1 },
+    ])
+    expect(stats).toEqual({ funny: 2, viewers: 4 })
+    expect(captionFunnyStats([], [])).toEqual({ funny: 0, viewers: 0 })
   })
 })

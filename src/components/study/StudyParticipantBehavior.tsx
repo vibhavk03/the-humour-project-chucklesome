@@ -3,18 +3,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardTitle } from '@/components/ui/card'
 import { useTimeZone } from '@/components/TimeZoneContext'
+import { Badge } from '@/components/ui/badge'
 import {
-  MAX_PLAUSIBLE_MS,
+  Tooltip as HelpTooltip, TooltipContent as HelpTooltipContent, TooltipProvider as HelpTooltipProvider, TooltipTrigger as HelpTooltipTrigger,
+} from '@/components/ui/tooltip'
+import { Info } from 'lucide-react'
+import {
+  CARELESS_FAST_MS, CARELESS_LIKED_PERCENT, CARELESS_MIN_SEEN, type CarelessReason,
+} from '@/services/study-careless'
+import {
   StudyParticipantBehaviorService,
   type ParticipantBehavior,
   type TimingSummary,
 } from '@/services/study-participant-behavior.service'
-
-const METHOD_LABELS: Record<string, string> = {
-  button: 'Button', swipe: 'Swipe', keyboard: 'Keyboard', unknown: 'Unknown',
-}
 
 export function formatDuration(ms: number | null): string {
   if (ms === null) return '—'
@@ -54,6 +57,73 @@ function Meter({ label, value, detail }: { label: string; value: number; detail:
   )
 }
 
+const REASON_LABELS: Record<CarelessReason, string> = { likedAll: 'Liked almost all', tooFast: 'Too fast' }
+const FLAG_RULE = `Saw ${CARELESS_MIN_SEEN}+ captions and liked ≥${CARELESS_LIKED_PERCENT}%, or spent under ${CARELESS_FAST_MS / 1000} s per caption.`
+
+function FlaggedParticipants({ data }: { data: ParticipantBehavior }) {
+  return (
+    <section aria-labelledby="flagged-heading" className="space-y-3">
+      <div className="flex items-center gap-2">
+        <h3 id="flagged-heading" className="font-semibold">Possibly careless</h3>
+        <HelpTooltipProvider delayDuration={150}>
+          <HelpTooltip>
+            <HelpTooltipTrigger asChild>
+              <button type="button" aria-label={FLAG_RULE}
+                className="rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <Info aria-hidden="true" className="h-4 w-4" />
+              </button>
+            </HelpTooltipTrigger>
+            <HelpTooltipContent side="right" align="start" collisionPadding={16} className="max-w-xs text-left leading-relaxed">{FLAG_RULE}</HelpTooltipContent>
+          </HelpTooltip>
+        </HelpTooltipProvider>
+      </div>
+      {data.flagged.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No one flagged.</p>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            {number(data.flagged.length)} of {number(data.raters.count)} raters flagged.
+          </p>
+          <div className="table-shell overflow-x-auto">
+            <table className="table-base min-w-full">
+              <caption className="sr-only">Participants flagged as possibly careless, with captions seen, share liked and median time per caption.</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Id</th>
+                  <th scope="col">Participant</th>
+                  <th scope="col" className="text-right">Seen</th>
+                  <th scope="col" className="text-right">Liked</th>
+                  <th scope="col" className="text-right">Time per caption</th>
+                  <th scope="col">Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.flagged.map(person => (
+                  <tr key={person.profileId}>
+                    <td className="font-sans text-xs" title={person.profileId}>{person.profileId.slice(0, 8)}</td>
+                    <td>
+                      <span className="block font-medium">{person.name ?? person.email ?? 'Unknown profile'}</span>
+                      {person.name && person.email && <span className="block text-xs text-muted-foreground">{person.email}</span>}
+                    </td>
+                    <td className="text-right tabular-nums">{number(person.seen)}</td>
+                    <td className="text-right tabular-nums">{percent(person.funnyPercent)}</td>
+                    <td className="text-right tabular-nums">{formatDuration(person.medianMsPerCaption)}</td>
+                    <td>
+                      <div className="flex flex-wrap gap-1">
+                        {person.reasons.map(reason => <Badge key={reason} variant="outline">{REASON_LABELS[reason]}</Badge>)}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
 function TimingCard({ title, description, timing }: { title: string; description: string; timing: TimingSummary }) {
   return (
     <section className="rounded-lg border bg-background p-4">
@@ -73,11 +143,9 @@ function TimingCard({ title, description, timing }: { title: string; description
           ))}
         </dl>
       )}
-      <p className="mt-4 text-xs text-muted-foreground">
-        {number(timing.withTiming)} of {number(timing.events)} events have timing ({percent(timing.coveragePercent)}).
-        {timing.excluded > 0 && ` ${number(timing.excluded)} at zero or over ${MAX_PLAUSIBLE_MS / 60_000} minutes were excluded.`}
-        {' '}Missing timing is not counted as zero.
-      </p>
+      {timing.usable > 0 && timing.coveragePercent !== null && timing.coveragePercent < 100 && (
+        <p className="mt-4 text-xs text-muted-foreground">Based on {percent(timing.coveragePercent)} of events.</p>
+      )}
     </section>
   )
 }
@@ -116,13 +184,7 @@ export default function StudyParticipantBehavior({ studyId }: { studyId: number 
     <Card className="animate-in fade-in-0 slide-in-from-bottom-2">
       <CardContent className="space-y-6 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2">
-            <CardTitle>Participant behavior</CardTitle>
-            <CardDescription>
-              How people took part: who finished, how long they spent, how they rated, and when.
-              These are descriptive measures from recorded events, not proof of attention or quality.
-            </CardDescription>
-          </div>
+          <CardTitle>Participant behavior</CardTitle>
           <Button variant="outline" disabled={loading} onClick={() => void load()}>Refresh</Button>
         </div>
 
@@ -144,33 +206,30 @@ export default function StudyParticipantBehavior({ studyId }: { studyId: number 
               <section aria-labelledby="participation-heading" className="space-y-3">
                 <h3 id="participation-heading" className="font-semibold">Participation</h3>
                 {!data.participation.available && (
-                  <p className="text-sm text-muted-foreground">Participation records could not be loaded. Start and finish figures are unavailable.</p>
+                  <p className="text-sm text-muted-foreground">Participation records unavailable.</p>
                 )}
                 <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                  <Tile label="Started" value={data.participation.available ? number(data.participation.started) : '—'}
-                    note={data.participation.available ? `${number(data.participation.startersWithoutRatings)} started without rating anything` : undefined} />
+                  <Tile label="Started" value={data.participation.available ? number(data.participation.started) : '—'} />
                   <Tile label="Finished" value={data.participation.available ? number(data.participation.finished) : '—'}
-                    note={data.participation.available ? `${percent(data.participation.finishRate)} of starters have a recorded end` : undefined} />
-                  <Tile label="Median time in study" value={formatDuration(data.participation.medianDurationMs)}
-                    note="From recorded start to recorded end, for finishers" />
+                    note={data.participation.available ? `${percent(data.participation.finishRate)} of starters` : undefined} />
+                  <Tile label="Median time in study" value={formatDuration(data.participation.medianDurationMs)} />
                   <Tile label="Participants who rated" value={number(data.raters.count)}
                     note={data.participation.available && data.participation.ratersWithoutParticipation
-                      ? `${number(data.participation.ratersWithoutParticipation)} have no participation record`
-                      : data.raters.sessions !== null ? `${number(data.raters.sessions)} recorded sessions` : undefined} />
+                      ? `${number(data.participation.ratersWithoutParticipation)} without a start record`
+                      : data.raters.sessions !== null ? `${number(data.raters.sessions)} sessions` : undefined} />
                 </dl>
               </section>
 
               <div className="grid gap-4 lg:grid-cols-2">
-                <TimingCard title="Time to rate" description="Time from seeing a caption to rating it." timing={data.voteTiming} />
-                <TimingCard title="Time before moving on" description="Time spent on a caption before navigating to the next one." timing={data.navigationTiming} />
+                <TimingCard title="Time to rate" description="From seeing a caption to rating it." timing={data.voteTiming} />
+                <TimingCard title="Time per caption" description="Before moving to the next one." timing={data.navigationTiming} />
               </div>
 
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div>
                 <section aria-labelledby="contribution-heading" className="rounded-lg border bg-background p-4">
                   <h3 id="contribution-heading" className="font-semibold">How much each person rated</h3>
                   <p className="mb-4 mt-1 text-xs text-muted-foreground">
-                    Share of the study’s {number(data.availableCaptions)} captions each participant rated.
-                    Median {number(data.raters.ratingsPerRater.median)} captions, maximum {number(data.raters.ratingsPerRater.max)}.
+                    Share of the {number(data.availableCaptions)} captions each person rated.
                   </p>
                   {data.raters.count === 0 ? (
                     <p className="text-sm text-muted-foreground">No ratings yet.</p>
@@ -183,32 +242,19 @@ export default function StudyParticipantBehavior({ studyId }: { studyId: number 
                         ))}
                       </ul>
                       <p className="mt-4 text-sm">
-                        The top 10% of raters ({number(data.raters.topTenPercentCount)} {data.raters.topTenPercentCount === 1 ? 'person' : 'people'})
-                        gave <span className="font-semibold tabular-nums">{percent(data.raters.topTenPercentShare)}</span> of rated captions.
+                        Top 10% of raters gave <span className="font-semibold tabular-nums">{percent(data.raters.topTenPercentShare)}</span> of ratings.
                       </p>
                     </>
                   )}
                 </section>
 
-                <section aria-labelledby="input-heading" className="rounded-lg border bg-background p-4">
-                  <h3 id="input-heading" className="font-semibold">How people rated</h3>
-                  <p className="mb-4 mt-1 text-xs text-muted-foreground">Input method for every recorded rating event, including revisions.</p>
-                  <ul className="space-y-3">
-                    {data.inputMethods.map(method => (
-                      <Meter key={method.method} label={METHOD_LABELS[method.method] ?? method.method} value={method.percent}
-                        detail={`${number(method.votes)} · ${percent(method.percent)}`} />
-                    ))}
-                  </ul>
-                  <p className="mt-4 text-sm">
-                    {number(data.revisions.pairsWithMultipleEvents)} of {number(data.revisions.ratedPairs)} participant–caption pairs were rated more than once;
-                    {' '}{number(data.revisions.changedCategory)} ended on a different answer (Funny vs. Not funny) than they started.
-                  </p>
-                </section>
               </div>
+
+              <FlaggedParticipants data={data} />
 
               <section aria-labelledby="activity-heading" className="rounded-lg border bg-background p-4">
                 <h3 id="activity-heading" className="font-semibold">Activity by day</h3>
-                <p className="mb-4 mt-1 text-xs text-muted-foreground">Rating events and unique raters per day ({timeZone}).</p>
+                <p className="mb-4 mt-1 text-xs text-muted-foreground">Ratings and raters per day ({timeZone}).</p>
                 {data.activity.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No ratings yet.</p>
                 ) : (

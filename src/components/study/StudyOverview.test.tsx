@@ -27,10 +27,10 @@ describe('StudyOverview binary distribution', () => {
     }
   })
 
-  it('shows both categories at zero when the study has no ratings', () => {
+  it('omits an empty Not funny category when the study has no ratings', () => {
     const html = renderToStaticMarkup(createElement(StudyOverview, { analytics: buildStudyAnalytics([caption], []) }))
-    expect(html).toContain('Not funny')
-    expect(html).toContain('Funny')
+    expect(html).not.toContain('Not funny')
+    expect(html).not.toContain('Rating distribution')
     expect(html).toContain('No ratings yet')
     expect(html).not.toContain('NaN')
   })

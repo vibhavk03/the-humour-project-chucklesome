@@ -3,10 +3,12 @@ import type { Database } from '@/types/supabase'
 
 type VoteRow = Database['public']['Tables']['study_caption_vote_events']['Row']
 export type StudyRating = Pick<VoteRow,
-  'id' | 'caption_id' | 'profile_id' | 'study_caption_mapping_id' | 'vote_value' | 'created_datetime_utc'>
+  'id' | 'caption_id' | 'profile_id' | 'study_caption_mapping_id' | 'vote_value' | 'created_datetime_utc'> &
+  Partial<Pick<VoteRow, 'time_to_vote_ms'>>
 // A participant moving past a caption, whether they liked it or skipped it.
 export type StudyView = Pick<Database['public']['Tables']['study_caption_navigation_events']['Row'],
-  'caption_id' | 'profile_id' | 'study_caption_mapping_id'>
+  'caption_id' | 'profile_id' | 'study_caption_mapping_id'> &
+  Partial<Pick<Database['public']['Tables']['study_caption_navigation_events']['Row'], 'time_to_next_caption_ms'>>
 export type ResultCaption = {
   id: number
   caption_id: string
@@ -36,9 +38,6 @@ export type CaptionResult = {
   funny: number
   notFunny: number
   funnyOfViewersPercent: number | null
-  // 0 = viewers evenly split between Funny and Not funny, 1 = every viewer agreed.
-  // Same scale as the global leaderboard's controversy_score.
-  splitScore: number | null
   attribution: FlavorAttribution
 }
 
@@ -58,6 +57,8 @@ export type FlavorSummary = {
   coveragePercent: number
   uniqueParticipants: number
   totalRatings: number
+  // Same definition as the leaderboard: Funny ratings ÷ everyone who saw a caption.
+  funnyOfViewersPercent: number | null
   distribution: RatingDistribution
 }
 
@@ -105,6 +106,13 @@ export function studyRatingCategory(value: string): 'funny' | 'not funny' | null
     default:
       return null
   }
+}
+
+export type StudyAnalyticsInputs = {
+  captions: ResultCaption[]
+  ratings: StudyRating[]
+  participationIds: string[] | null
+  views: StudyView[] | null
 }
 
 export type StudyAnalytics = {
@@ -203,7 +211,6 @@ function leaderboardFromLatest(captions: ResultCaption[], ratings: StudyRating[]
       funny,
       notFunny,
       funnyOfViewersPercent: viewers ? funny / viewers * 100 : null,
-      splitScore: viewers ? Math.abs(funny - notFunny) / viewers : null,
     }
   }).sort((a, b) => (b.funnyPercent ?? -1) - (a.funnyPercent ?? -1) ||
     b.totalRatings - a.totalRatings || a.captionId.localeCompare(b.captionId))
@@ -216,22 +223,25 @@ export function buildStudyLeaderboard(captions: ResultCaption[], ratings: StudyR
 export type StudyLeaderboardSort = 'split' | 'views' | 'funny' | 'notFunny'
 
 export const STUDY_SORT_OPTIONS: Array<{ value: StudyLeaderboardSort; label: string; description: string }> = [
-  { value: 'split', label: 'Most split', description: 'Captions whose viewers were most evenly split between Funny and Not funny.' },
-  { value: 'views', label: 'Most viewed', description: 'Captions seen by the most participants in this study.' },
-  { value: 'funny', label: 'Most funny', description: 'Captions with the highest share of viewers rating them Funny.' },
-  { value: 'notFunny', label: 'Most not funny', description: 'Captions with the highest share of viewers skipping them or rating them Not funny.' },
+  { value: 'funny', label: 'Most funny', description: 'Highest share of viewers rating it Funny.' },
+  { value: 'notFunny', label: 'Most not funny', description: 'Highest share of viewers skipping it.' },
+  { value: 'views', label: 'Most viewed', description: 'Seen by the most participants.' },
+  { value: 'split', label: 'Most split', description: 'Captions people disagreed on most.' },
 ]
+
 
 export const STUDY_MIN_VIEW_OPTIONS = [1, 5, 10, 20] as const
 
 const notFunnyPercent = (row: CaptionResult) => row.viewers ? row.notFunny / row.viewers * 100 : -1
-const ascNullsLast = (a: number | null, b: number | null) => (a ?? Infinity) - (b ?? Infinity)
+// Distance from a 50/50 split; unseen captions sort last.
+const splitDistance = (row: CaptionResult) => row.funnyOfViewersPercent === null ? Infinity : Math.abs(row.funnyOfViewersPercent - 50)
 
 // Client-side, since every event for the study is already loaded. Ties end on caption ID.
 export function sortStudyLeaderboard(rows: CaptionResult[], sort: StudyLeaderboardSort): CaptionResult[] {
   const compare = {
-    split: (a: CaptionResult, b: CaptionResult) => ascNullsLast(a.splitScore, b.splitScore) || b.viewers - a.viewers,
-    views: (a: CaptionResult, b: CaptionResult) => b.viewers - a.viewers || ascNullsLast(a.splitScore, b.splitScore),
+    split: (a: CaptionResult, b: CaptionResult) => (splitDistance(a) - splitDistance(b) || b.viewers - a.viewers) || 0,
+    views: (a: CaptionResult, b: CaptionResult) =>
+      b.viewers - a.viewers || (b.funnyOfViewersPercent ?? -1) - (a.funnyOfViewersPercent ?? -1),
     funny: (a: CaptionResult, b: CaptionResult) =>
       (b.funnyOfViewersPercent ?? -1) - (a.funnyOfViewersPercent ?? -1) || b.viewers - a.viewers,
     notFunny: (a: CaptionResult, b: CaptionResult) => notFunnyPercent(b) - notFunnyPercent(a) || b.viewers - a.viewers,
@@ -255,7 +265,15 @@ function ratingDistribution(ratings: StudyRating[]): RatingDistribution {
 // null means participation could not be loaded; do not invent a denominator.
 // views: navigation events (likes and skips); null means they could not be loaded.
 export function buildStudyAnalytics(captions: ResultCaption[], ratings: StudyRating[],
-  participationIds: string[] | null = [], views: StudyView[] | null = []): StudyAnalytics {
+  participationIds: string[] | null = [], views: StudyView[] | null = [],
+  excludeProfileIds?: ReadonlySet<string>): StudyAnalytics {
+  if (excludeProfileIds?.size) {
+    // Drop excluded participants everywhere so every figure stays consistent.
+    const keep = (row: { profile_id: string }) => !excludeProfileIds.has(row.profile_id)
+    ratings = ratings.filter(keep)
+    views = views === null ? null : views.filter(keep)
+    participationIds = participationIds === null ? null : participationIds.filter(id => !excludeProfileIds.has(id))
+  }
   const latest = latestStudyRatings(captions, ratings)
   const rows = leaderboardFromLatest(captions, latest, views ?? [])
   const counts = rows.map(row => row.totalRatings).sort((a, b) => a - b)
@@ -276,10 +294,13 @@ export function buildStudyAnalytics(captions: ResultCaption[], ratings: StudyRat
   for (const rating of latest) groups.get(groupByCaption.get(rating.caption_id)!)!.ratings.push(rating)
   const flavorGroups: FlavorSummary[] = [...groups.values()].map(group => {
     const rated = group.rows.filter(row => row.totalRatings > 0).length
+    const viewers = group.rows.reduce((sum, row) => sum + row.viewers, 0)
+    const funny = group.rows.reduce((sum, row) => sum + row.funny, 0)
     return { attribution: group.attribution, captions: group.rows.length, ratedCaptions: rated,
       coveragePercent: rated / group.rows.length * 100,
       uniqueParticipants: new Set(group.ratings.map(rating => rating.profile_id)).size,
-      totalRatings: group.ratings.length, distribution: ratingDistribution(group.ratings) }
+      totalRatings: group.ratings.length, funnyOfViewersPercent: viewers ? funny / viewers * 100 : null,
+      distribution: ratingDistribution(group.ratings) }
   }).sort((a, b) => b.captions - a.captions || a.attribution.key.localeCompare(b.attribution.key))
   const coverage = (['direct', 'imported', 'unknown'] as const).map(source => {
     const count = rows.filter(row => row.attribution.source === source).length
@@ -323,41 +344,95 @@ export function buildStudyAnalytics(captions: ResultCaption[], ratings: StudyRat
 
 const PAGE_SIZE = 500
 
+/**
+ * Funny ratings vs. everyone who saw a caption, across every study it appears in.
+ * Same definition as the leaderboard: a view is one participant in one study, a
+ * rater always counts as a viewer, and only each participant's latest rating counts.
+ */
+export function captionFunnyStats(
+  ratings: Array<Pick<StudyRating, 'id' | 'profile_id' | 'study_caption_mapping_id' | 'vote_value' | 'created_datetime_utc'>>,
+  views: Array<Pick<StudyView, 'profile_id' | 'study_caption_mapping_id'>>,
+): { funny: number; viewers: number } {
+  const key = (row: { profile_id: string; study_caption_mapping_id: number | null }) =>
+    `${row.profile_id}\u0000${row.study_caption_mapping_id}`
+  const viewers = new Set(views.filter(view => view.study_caption_mapping_id !== null).map(key))
+  const latest = new Map<string, (typeof ratings)[number]>()
+  for (const rating of ratings) {
+    if (rating.study_caption_mapping_id === null) continue
+    const k = key(rating)
+    viewers.add(k)
+    const previous = latest.get(k)
+    const newer = !previous || Date.parse(rating.created_datetime_utc) > Date.parse(previous.created_datetime_utc) ||
+      (rating.created_datetime_utc === previous.created_datetime_utc && rating.id > previous.id)
+    if (newer) latest.set(k, rating)
+  }
+  const funny = [...latest.values()].filter(rating => studyRatingCategory(rating.vote_value) === 'funny').length
+  return { funny, viewers: viewers.size }
+}
+
 export const StudyResultsService = {
+  async getCaptionFunnyStats(captionId: string, signal: AbortSignal): Promise<{ funny: number; viewers: number }> {
+    if (!supabase) throw new Error('Supabase is not configured.')
+    const client = supabase
+    const ratings: StudyRating[] = []
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      signal.throwIfAborted()
+      const { data, error } = await client.from('study_caption_vote_events')
+        .select('id, caption_id, profile_id, study_caption_mapping_id, vote_value, created_datetime_utc')
+        .eq('caption_id', captionId).order('id').range(offset, offset + PAGE_SIZE - 1).abortSignal(signal)
+      if (error) throw new Error(`Could not load ratings: ${error.message}`)
+      ratings.push(...(data ?? []))
+      if (!data || data.length < PAGE_SIZE) break
+    }
+    const views: StudyView[] = []
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      signal.throwIfAborted()
+      const { data, error } = await client.from('study_caption_navigation_events')
+        .select('caption_id, profile_id, study_caption_mapping_id')
+        .eq('caption_id', captionId).order('id').range(offset, offset + PAGE_SIZE - 1).abortSignal(signal)
+      if (error) throw new Error(`Could not load views: ${error.message}`)
+      views.push(...(data ?? []))
+      if (!data || data.length < PAGE_SIZE) break
+    }
+    return captionFunnyStats(ratings, views)
+  },
   async getEventCounts(studyIds: number[], signal: AbortSignal): Promise<Record<number, number>> {
     if (!supabase) throw new Error('Supabase is not configured.')
     const client = supabase
     const ids = [...new Set(studyIds)]
     if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Invalid study ID.')
-    const counts: Record<number, number> = {}
-    let next = 0
-    let failure: Error | undefined
-    // Count on the server without downloading the rating history. Bound parallel
-    // requests so larger study lists don't overwhelm the database or browser.
-    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
-      while (next < ids.length && !failure) {
+    const counts: Record<number, number> = Object.fromEntries(ids.map(id => [id, 0]))
+    // One request per page of caption mappings, each carrying a server-side
+    // count of its vote events (index-backed), instead of one exact COUNT per
+    // study. Chunk the IDs so the filter stays well inside URL length limits.
+    for (let start = 0; start < ids.length; start += 200) {
+      const chunk = ids.slice(start, start + 200)
+      for (let offset = 0; ; offset += PAGE_SIZE) {
         signal.throwIfAborted()
-        const id = ids[next++]
-        try {
-          const { count, error } = await client.from('study_caption_vote_events')
-            .select('id, study_caption_mappings!inner(study_id)', { count: 'exact', head: true })
-            .eq('study_caption_mappings.study_id', id).abortSignal(signal)
-          if (error) throw new Error(`Could not load rating counts: ${error.message}`)
-          if (count === null) throw new Error('The database did not return a rating count.')
-          counts[id] = count
-        } catch (cause) {
-          failure = cause instanceof Error ? cause : new Error('Could not load rating counts.')
+        const { data, error } = await client.from('study_caption_mappings')
+          .select('id, study_id, study_caption_vote_events(count)')
+          .in('study_id', chunk).order('id').range(offset, offset + PAGE_SIZE - 1).abortSignal(signal)
+        if (error) throw new Error(`Could not load rating counts: ${error.message}`)
+        for (const row of data ?? []) {
+          const count = row.study_caption_vote_events?.[0]?.count
+          if (typeof count !== 'number') throw new Error('The database did not return a rating count.')
+          counts[row.study_id] += count
         }
+        if (!data || data.length < PAGE_SIZE) break
       }
-    }))
+    }
     signal.throwIfAborted()
-    if (failure) throw failure
     return counts
   },
   async get(studyId: number, signal: AbortSignal): Promise<CaptionResult[]> {
     return (await StudyResultsService.getAnalytics(studyId, signal)).rows
   },
   async getAnalytics(studyId: number, signal: AbortSignal): Promise<StudyAnalytics> {
+    const { captions, ratings, participationIds, views } = await StudyResultsService.getAnalyticsInputs(studyId, signal)
+    return buildStudyAnalytics(captions, ratings, participationIds, views)
+  },
+  // Raw inputs, so the page can rebuild analytics (e.g. excluding participants) without refetching.
+  async getAnalyticsInputs(studyId: number, signal: AbortSignal): Promise<StudyAnalyticsInputs> {
     if (!Number.isSafeInteger(studyId) || studyId <= 0) throw new Error('Invalid study ID.')
     if (!supabase) throw new Error('Supabase is not configured.')
     const captions: ResultCaption[] = []
@@ -371,12 +446,12 @@ export const StudyResultsService = {
       captions.push(...(data ?? []))
       if (!data || data.length < PAGE_SIZE) break
     }
-    if (!captions.length) return buildStudyAnalytics([], [], null)
+    if (!captions.length) return { captions: [], ratings: [], participationIds: null, views: [] }
     const ratings: StudyRating[] = []
     for (let offset = 0; ; offset += PAGE_SIZE) {
       signal.throwIfAborted()
       const { data, error } = await supabase.from('study_caption_vote_events')
-        .select('id, caption_id, profile_id, study_caption_mapping_id, vote_value, created_datetime_utc, study_caption_mappings!inner(study_id)')
+        .select('id, caption_id, profile_id, study_caption_mapping_id, vote_value, created_datetime_utc, time_to_vote_ms, study_caption_mappings!inner(study_id)')
         .eq('study_caption_mappings.study_id', studyId)
         .order('id').range(offset, offset + PAGE_SIZE - 1).abortSignal(signal)
       if (error) throw new Error(`Could not load study ratings: ${error.message}`)
@@ -404,7 +479,7 @@ export const StudyResultsService = {
       for (let offset = 0; ; offset += PAGE_SIZE) {
         signal.throwIfAborted()
         const { data, error } = await supabase.from('study_caption_navigation_events')
-          .select('caption_id, profile_id, study_caption_mapping_id, study_caption_mappings!inner(study_id)')
+          .select('caption_id, profile_id, study_caption_mapping_id, time_to_next_caption_ms, study_caption_mappings!inner(study_id)')
           .eq('study_caption_mappings.study_id', studyId)
           .order('id').range(offset, offset + PAGE_SIZE - 1).abortSignal(signal)
         if (error) throw error
@@ -417,6 +492,6 @@ export const StudyResultsService = {
       views = null
     }
     signal.throwIfAborted()
-    return buildStudyAnalytics(captions, ratings, participationIds, views)
+    return { captions, ratings, participationIds, views }
   },
 }

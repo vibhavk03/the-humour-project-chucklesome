@@ -3,10 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Filter,
   RotateCcw,
   Search,
   Users,
@@ -15,21 +18,35 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import {
+  DEFAULT_OVERVIEW_SORT,
   DemographicsService,
-  type DemographicAnswer,
   type DemographicAnswerCount,
   type DemographicOverviewFilters,
   type DemographicOverviewRow,
   type DemographicQuestion,
+  type DemographicOverviewSort,
   type DemographicStudyParticipant,
 } from '@/services/demographics.service'
 
-type StudyOption = { id: number; slug: string | null; description: string | null }
+type StudyOption = {
+  id: number
+  slug: string | null
+  description: string | null
+}
 type ParticipantSummary = {
   participantCount: number
   withDemographicsCount: number
@@ -50,6 +67,8 @@ const DEFAULT_FILTERS: DemographicOverviewFilters = {
 }
 
 const TEXT_DEBOUNCE_MS = 300
+// Study select and the two date inputs below it share this width so they line up.
+const LEFT_COLUMN_WIDTH = 'md:w-[23rem]'
 const PAGE_SIZES = [25, 50, 100]
 
 function parseStudyId(value: string | null) {
@@ -59,7 +78,9 @@ function parseStudyId(value: string | null) {
 
 function studyLabel(study: StudyOption | undefined, id: number) {
   if (!study) return `Study ${id}`
-  return study.slug?.trim() ? `#${study.id} · ${study.slug}` : `Study ${study.id}`
+  return study.slug?.trim()
+    ? `#${study.id} · ${study.slug}`
+    : `Study ${study.id}`
 }
 
 export default function DemographicsOverview() {
@@ -67,7 +88,6 @@ export default function DemographicsOverview() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [questions, setQuestions] = useState<DemographicQuestion[]>([])
-  const [answers, setAnswers] = useState<DemographicAnswer[]>([])
   const [studies, setStudies] = useState<StudyOption[]>([])
   // A study can be preselected with ?study=<id>, e.g. from a study's page.
   const [filters, setFilters] = useState(() => ({
@@ -79,11 +99,13 @@ export default function DemographicsOverview() {
     summary: ParticipantSummary | null
   }>({ studyId: null, summary: null })
   const [showMissing, setShowMissing] = useState(false)
-  // Text inputs update immediately; the query uses debounced copies.
+  // The search box updates immediately; the query uses a debounced copy.
   const [searchInput, setSearchInput] = useState('')
-  const [userInput, setUserInput] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
+  const [sort, setSort] = useState<DemographicOverviewSort>(
+    DEFAULT_OVERVIEW_SORT
+  )
   const [rows, setRows] = useState<DemographicOverviewRow[]>([])
   const [total, setTotal] = useState(0)
   // Key of the request whose result is on screen; loading while it differs
@@ -99,17 +121,15 @@ export default function DemographicsOverview() {
   useEffect(() => {
     Promise.all([
       DemographicsService.listQuestions(),
-      DemographicsService.listAnswers(),
       DemographicsService.listStudies(),
     ])
-      .then(([questionRows, answerRows, studyRows]) => {
+      .then(([questionRows, studyRows]) => {
         setQuestions(questionRows)
-        setAnswers(answerRows)
         setStudies(studyRows)
       })
       .catch((error) =>
         toast({
-          title: 'Unable to load questions, answers and studies',
+          title: 'Unable to load questions and studies',
           description: errorMessage(error),
           variant: 'destructive',
         })
@@ -118,27 +138,28 @@ export default function DemographicsOverview() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (filters.search === searchInput && filters.user === userInput) return
-      setFilters((current) => ({
-        ...current,
-        search: searchInput,
-        user: userInput,
-      }))
+      if (filters.search === searchInput) return
+      setFilters((current) => ({ ...current, search: searchInput }))
       setPage(1)
     }, TEXT_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [searchInput, userInput, filters.search, filters.user])
+  }, [searchInput, filters.search])
 
-  const requestKey = JSON.stringify([filters, page, pageSize])
+  const requestKey = JSON.stringify([filters, page, pageSize, sort])
   useEffect(() => {
     requestRef.current = requestKey
-    const [requestFilters, requestPage, requestPageSize] = JSON.parse(
-      requestKey
-    ) as [DemographicOverviewFilters, number, number]
+    const [requestFilters, requestPage, requestPageSize, requestSort] =
+      JSON.parse(requestKey) as [
+        DemographicOverviewFilters,
+        number,
+        number,
+        DemographicOverviewSort,
+      ]
     DemographicsService.searchResponses(
       requestFilters,
       requestPage,
-      requestPageSize
+      requestPageSize,
+      requestSort
     )
       .then((result) => {
         if (requestKey !== requestRef.current) return
@@ -229,6 +250,16 @@ export default function DemographicsOverview() {
       : null
   const selectedStudy = studies.find((item) => item.id === studyId)
 
+  /** Sort by a column: a new column starts descending; the same one flips. */
+  const sortBy = (column: DemographicOverviewSort['column']) => {
+    setSort((current) =>
+      current.column === column
+        ? { column, direction: current.direction === 'desc' ? 'asc' : 'desc' }
+        : { column, direction: 'desc' }
+    )
+    setPage(1)
+  }
+
   /** Change filters and go back to the first page. */
   const update = (patch: Partial<DemographicOverviewFilters>) => {
     setFilters((current) => ({ ...current, ...patch }))
@@ -239,17 +270,15 @@ export default function DemographicsOverview() {
   const selectStudy = (id: number | null) => {
     update({ studyId: id })
     setShowMissing(false)
-    router.replace(id === null ? OVERVIEW_PATH : `${OVERVIEW_PATH}?study=${id}`, {
-      scroll: false,
-    })
+    router.replace(
+      id === null ? OVERVIEW_PATH : `${OVERVIEW_PATH}?study=${id}`,
+      {
+        scroll: false,
+      }
+    )
   }
 
   const selectedQuestion = questions.find((item) => item.id === questionId)
-  const answerOptions = useMemo(() => {
-    if (questionId !== null && summary.length)
-      return summary.map((item) => ({ id: item.answerId, label: item.answer }))
-    return answers.map((item) => ({ id: item.id, label: item.answer }))
-  }, [answers, questionId, summary])
   const summaryTotal = summary.reduce((sum, item) => sum + item.count, 0)
   const summaryMax = Math.max(1, ...summary.map((item) => item.count))
 
@@ -257,7 +286,6 @@ export default function DemographicsOverview() {
   const hasFilters =
     filters.studyId !== null ||
     searchInput !== '' ||
-    userInput !== '' ||
     filters.questionId !== null ||
     filters.answerId !== null ||
     filters.fromDate !== '' ||
@@ -266,7 +294,6 @@ export default function DemographicsOverview() {
 
   const reset = () => {
     setSearchInput('')
-    setUserInput('')
     setFilters(DEFAULT_FILTERS)
     setPage(1)
     setShowMissing(false)
@@ -277,95 +304,60 @@ export default function DemographicsOverview() {
     <div className="page-shell">
       <div className="page-header">
         <h1 className="page-title">Demographics Overview</h1>
-        <p className="page-subtitle">
-          {studyId === null
-            ? 'Every user response with its question and answer. Search and filter to find who answered what.'
-            : `Demographic responses from participants of ${studyLabel(selectedStudy, studyId)}.`}
-        </p>
+        {studyId !== null && (
+          <p className="page-subtitle">
+            {`Demographic responses from participants of ${studyLabel(selectedStudy, studyId)}.`}
+          </p>
+        )}
       </div>
 
       <Card>
         <CardContent className="space-y-4 p-4">
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-            <FilterField label="Study">
-              <NativeSelect
-                value={studyId === null ? '' : String(studyId)}
-                onChange={(value) => selectStudy(parseStudyId(value))}
-                options={[
-                  { value: '', label: 'All users (no study)' },
-                  // Keep a preselected study visible before the list loads.
-                  ...(studyId !== null && !selectedStudy
-                    ? [{ value: String(studyId), label: `Study ${studyId}` }]
-                    : []),
-                  ...studies.map((item) => ({
-                    value: String(item.id),
-                    label: studyLabel(item, item.id),
-                  })),
-                ]}
-              />
-            </FilterField>
-            <FilterField label="Search">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={searchInput}
-                  onChange={(event) => setSearchInput(event.target.value)}
-                  placeholder="Question, answer, user, or Id…"
-                  className="pl-9"
+          <div className="flex flex-col gap-3 md:flex-row">
+            <div className={cn('shrink-0', LEFT_COLUMN_WIDTH)}>
+              <FilterField label="Study">
+                <NativeSelect
+                  value={studyId === null ? '' : String(studyId)}
+                  onChange={(value) => selectStudy(parseStudyId(value))}
+                  options={[
+                    { value: '', label: 'All users (no study)' },
+                    // Keep a preselected study visible before the list loads.
+                    ...(studyId !== null && !selectedStudy
+                      ? [{ value: String(studyId), label: `Study ${studyId}` }]
+                      : []),
+                    ...studies.map((item) => ({
+                      value: String(item.id),
+                      label: studyLabel(item, item.id),
+                    })),
+                  ]}
                 />
-              </div>
-            </FilterField>
-            <FilterField label="User">
-              <Input
-                value={userInput}
-                onChange={(event) => setUserInput(event.target.value)}
-                placeholder="Name, email, or user Id…"
-              />
-            </FilterField>
-            <FilterField label="Question">
-              <NativeSelect
-                value={questionId === null ? '' : String(questionId)}
-                onChange={(value) =>
-                  update({
-                    questionId: value === '' ? null : Number(value),
-                    answerId: null,
-                  })
-                }
-                options={[
-                  { value: '', label: 'All questions' },
-                  ...questions.map((item) => ({
-                    value: String(item.id),
-                    label: item.question,
-                  })),
-                ]}
-              />
-            </FilterField>
-            <FilterField label="Answer">
-              <NativeSelect
-                value={filters.answerId === null ? '' : String(filters.answerId)}
-                onChange={(value) =>
-                  update({ answerId: value === '' ? null : Number(value) })
-                }
-                options={[
-                  { value: '', label: 'All answers' },
-                  ...answerOptions.map((item) => ({
-                    value: String(item.id),
-                    label: item.label,
-                  })),
-                ]}
-              />
-            </FilterField>
+              </FilterField>
+            </div>
+            <div className="min-w-0 flex-1">
+              <FilterField label="Search">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    type="search"
+                    value={searchInput}
+                    onChange={(event) => setSearchInput(event.target.value)}
+                    placeholder="Search by question, answer, user name, email, user Id, or response Id…"
+                    className="pl-9"
+                  />
+                </div>
+              </FilterField>
+            </div>
           </div>
 
           <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-            <div className="flex flex-wrap items-end gap-3">
+            <div className={cn('grid grid-cols-2 gap-3', LEFT_COLUMN_WIDTH)}>
               <FilterField label="Answered from (UTC)">
                 <Input
                   type="date"
                   value={filters.fromDate}
                   max={filters.toDate || undefined}
                   onChange={(event) => update({ fromDate: event.target.value })}
-                  className="w-44"
+                  className="w-full"
                 />
               </FilterField>
               <FilterField label="Answered to (UTC)">
@@ -374,21 +366,9 @@ export default function DemographicsOverview() {
                   value={filters.toDate}
                   min={filters.fromDate || undefined}
                   onChange={(event) => update({ toDate: event.target.value })}
-                  className="w-44"
+                  className="w-full"
                 />
               </FilterField>
-              <div className="flex h-10 items-center gap-2">
-                <Checkbox
-                  id="demographics-include-removed"
-                  checked={filters.includeRemoved}
-                  onCheckedChange={(checked) =>
-                    update({ includeRemoved: checked === true })
-                  }
-                />
-                <Label htmlFor="demographics-include-removed">
-                  Include removed answer pairings
-                </Label>
-              </div>
             </div>
             <Button
               variant="outline"
@@ -413,11 +393,12 @@ export default function DemographicsOverview() {
                   {studyLabel(selectedStudy, studyId)} participants
                 </h2>
               </div>
-              {participants && participants.withoutDemographics.length > 0 && (
+              {participants && participants.participantCount > 0 && (
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => setShowMissing((value) => !value)}
+                  aria-expanded={showMissing}
                   className="gap-1"
                 >
                   {showMissing ? (
@@ -425,8 +406,7 @@ export default function DemographicsOverview() {
                   ) : (
                     <ChevronDown className="h-4 w-4" />
                   )}
-                  {showMissing ? 'Hide' : 'Show'} participants without
-                  demographics
+                  {showMissing ? 'Hide' : 'Show'} participant stats
                 </Button>
               )}
             </div>
@@ -443,49 +423,63 @@ export default function DemographicsOverview() {
                 No one has taken part in this study yet.
               </p>
             ) : (
-              <>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <Stat label="Participants" value={participants.participantCount} />
-                  <Stat
-                    label="Answered demographics"
-                    value={participants.withDemographicsCount}
-                    total={participants.participantCount}
-                  />
-                  <Stat
-                    label="No demographics"
-                    value={participants.withoutDemographics.length}
-                    total={participants.participantCount}
-                  />
-                </div>
-                {showMissing && (
-                  <div className="table-shell max-h-96 overflow-auto animate-in fade-in-0 slide-in-from-top-1">
-                    <table className="table-base w-full">
-                      <thead className="table-head">
-                        <tr>
-                          <th>User Id</th>
-                          <th>Name</th>
-                          <th>Email</th>
-                          <th>Joined UTC</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {participants.withoutDemographics.map((item) => (
-                          <tr key={item.userId}>
-                            <td className="font-mono text-xs text-muted-foreground">
-                              {item.userId}
-                            </td>
-                            <td>{item.name ?? '—'}</td>
-                            <td>{item.email ?? '—'}</td>
-                            <td className="whitespace-nowrap text-xs text-muted-foreground">
-                              {formatUtc(item.joinedAt)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+              showMissing && (
+                <div className="space-y-3 animate-in fade-in-0 slide-in-from-top-1">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <Stat
+                      label="Participants"
+                      value={participants.participantCount}
+                    />
+                    <Stat
+                      label="Answered demographics"
+                      value={participants.withDemographicsCount}
+                      total={participants.participantCount}
+                    />
+                    <Stat
+                      label="No demographics"
+                      value={participants.withoutDemographics.length}
+                      total={participants.participantCount}
+                    />
                   </div>
-                )}
-              </>
+                  {participants.withoutDemographics.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      Every participant has answered demographics.
+                    </p>
+                  ) : (
+                    <>
+                      <h3 className="text-sm font-medium">
+                        Participants without demographics
+                      </h3>
+                      <div className="table-shell max-h-96 overflow-auto">
+                        <table className="table-base w-full">
+                          <thead className="table-head">
+                            <tr>
+                              <th>User Id</th>
+                              <th>Name</th>
+                              <th>Email</th>
+                              <th>Joined UTC</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {participants.withoutDemographics.map((item) => (
+                              <tr key={item.userId}>
+                                <td className="font-mono text-xs text-muted-foreground">
+                                  {item.userId}
+                                </td>
+                                <td>{item.name ?? '—'}</td>
+                                <td>{item.email ?? '—'}</td>
+                                <td className="whitespace-nowrap text-xs text-muted-foreground">
+                                  {formatUtc(item.joinedAt)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )
             )}
           </CardContent>
         </Card>
@@ -570,10 +564,64 @@ export default function DemographicsOverview() {
             <table className="table-base w-full">
               <thead className="table-head">
                 <tr>
-                  <th className="w-20">Id</th>
-                  <th>User</th>
-                  <th>Question</th>
-                  <th>Answer</th>
+                  <th className="w-20" aria-sort={ariaSort(sort, 'id')}>
+                    <SortHeader
+                      label="Id"
+                      column="id"
+                      sort={sort}
+                      onSort={sortBy}
+                    />
+                  </th>
+                  <th aria-sort={ariaSort(sort, 'user')}>
+                    <SortHeader
+                      label="User"
+                      column="user"
+                      sort={sort}
+                      onSort={sortBy}
+                    />
+                  </th>
+                  <th>
+                    <ColumnFilter
+                      label="Question"
+                      value={questionId === null ? '' : String(questionId)}
+                      onChange={(value) =>
+                        update({
+                          questionId: value === '' ? null : Number(value),
+                          answerId: null,
+                        })
+                      }
+                      allLabel="All questions"
+                      options={questions.map((item) => ({
+                        value: String(item.id),
+                        label: item.question,
+                      }))}
+                    />
+                  </th>
+                  <th>
+                    <ColumnFilter
+                      label="Answer"
+                      value={
+                        filters.answerId === null
+                          ? ''
+                          : String(filters.answerId)
+                      }
+                      onChange={(value) =>
+                        update({
+                          answerId: value === '' ? null : Number(value),
+                        })
+                      }
+                      allLabel="All answers"
+                      disabled={questionId === null}
+                      disabledHint="Select a question first"
+                      loading={summaryLoading}
+                      emptyLabel="No answers for this question"
+                      options={summary.map((item) => ({
+                        value: String(item.answerId),
+                        label: item.answer,
+                        detail: String(item.count),
+                      }))}
+                    />
+                  </th>
                   <th>Answered UTC</th>
                 </tr>
               </thead>
@@ -601,7 +649,7 @@ export default function DemographicsOverview() {
                           type="button"
                           className="text-left hover:underline"
                           title="Show only this user's responses"
-                          onClick={() => setUserInput(row.userId)}
+                          onClick={() => setSearchInput(row.userId)}
                         >
                           <div>{row.userLabel}</div>
                           {row.userEmail && row.userEmail !== row.userLabel && (
@@ -617,7 +665,10 @@ export default function DemographicsOverview() {
                           className="text-left hover:underline"
                           title="Show only this question"
                           onClick={() =>
-                            update({ questionId: row.questionId, answerId: null })
+                            update({
+                              questionId: row.questionId,
+                              answerId: null,
+                            })
                           }
                         >
                           {row.question}
@@ -642,11 +693,28 @@ export default function DemographicsOverview() {
           </div>
 
           <div className="flex flex-col gap-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-            <span>
-              {total
-                ? `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} of ${total} responses`
-                : '0 responses'}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span>
+                {total
+                  ? `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)} of ${total} responses`
+                  : '0 responses'}
+              </span>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="demographics-include-removed"
+                  checked={filters.includeRemoved}
+                  onCheckedChange={(checked) =>
+                    update({ includeRemoved: checked === true })
+                  }
+                />
+                <Label
+                  htmlFor="demographics-include-removed"
+                  className="text-xs font-normal text-muted-foreground"
+                >
+                  Include removed answer pairings
+                </Label>
+              </div>
+            </div>
             <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:justify-end">
               <span>Rows</span>
               <NativeSelect
@@ -713,6 +781,136 @@ function Stat({
         ) : null}
       </div>
     </div>
+  )
+}
+
+function ariaSort(
+  sort: DemographicOverviewSort,
+  column: DemographicOverviewSort['column']
+) {
+  if (sort.column !== column) return undefined
+  return sort.direction === 'asc' ? 'ascending' : 'descending'
+}
+
+/** Column header that sorts the table; shows an arrow for the active direction. */
+function SortHeader({
+  label,
+  column,
+  sort,
+  onSort,
+}: {
+  label: string
+  column: DemographicOverviewSort['column']
+  sort: DemographicOverviewSort
+  onSort: (column: DemographicOverviewSort['column']) => void
+}) {
+  const active = sort.column === column
+  const ascending = active && sort.direction === 'asc'
+  const next = active && !ascending ? 'ascending' : 'descending'
+  return (
+    <button
+      type="button"
+      onClick={() => onSort(column)}
+      title={`Sort by ${label.toLowerCase()}, ${next}`}
+      className={cn(
+        '-mx-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-1 uppercase tracking-wider transition-colors hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        active && 'text-primary'
+      )}
+    >
+      {label}
+      {ascending ? (
+        <ArrowUp className="h-3.5 w-3.5" />
+      ) : (
+        <ArrowDown className={cn('h-3.5 w-3.5', !active && 'opacity-40')} />
+      )}
+    </button>
+  )
+}
+
+/** Column header that opens a single-choice filter menu. */
+function ColumnFilter({
+  label,
+  value,
+  onChange,
+  options,
+  allLabel,
+  disabled = false,
+  disabledHint,
+  loading = false,
+  emptyLabel = 'No options',
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  options: { value: string; label: string; detail?: string }[]
+  allLabel: string
+  disabled?: boolean
+  disabledHint?: string
+  loading?: boolean
+  emptyLabel?: string
+}) {
+  const active = value !== ''
+  const selected = options.find((option) => option.value === value)
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
+        title={
+          disabled
+            ? disabledHint
+            : selected
+              ? `Filtered: ${selected.label}`
+              : `Filter by ${label.toLowerCase()}`
+        }
+        className={cn(
+          'inline-flex items-center gap-1 rounded-md px-1.5 py-1 -mx-1.5 uppercase tracking-wider transition-colors hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent data-[state=open]:bg-muted',
+          active && 'text-primary'
+        )}
+      >
+        {label}
+        {active ? (
+          <Filter className="h-3.5 w-3.5 fill-current" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5" />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="max-h-80 w-80 overflow-y-auto normal-case tracking-normal"
+      >
+        <DropdownMenuLabel className="text-xs text-muted-foreground">
+          Filter by {label.toLowerCase()}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          <DropdownMenuRadioItem value="">{allLabel}</DropdownMenuRadioItem>
+          {loading ? (
+            <div className="px-8 py-1.5 text-sm text-muted-foreground">
+              Loading…
+            </div>
+          ) : options.length === 0 ? (
+            <div className="px-8 py-1.5 text-sm text-muted-foreground">
+              {emptyLabel}
+            </div>
+          ) : (
+            options.map((option) => (
+              <DropdownMenuRadioItem
+                key={option.value}
+                value={option.value}
+                className="items-start"
+              >
+                <span className="flex-1">{option.label}</span>
+                {option.detail && (
+                  <span className="ml-3 tabular-nums text-xs text-muted-foreground">
+                    {option.detail}
+                  </span>
+                )}
+              </DropdownMenuRadioItem>
+            ))
+          )}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

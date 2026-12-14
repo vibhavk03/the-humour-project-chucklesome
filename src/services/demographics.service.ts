@@ -50,6 +50,16 @@ export type DemographicOverviewRow = {
   answeredAt: string
 }
 
+export type DemographicOverviewSort = {
+  column: 'id' | 'user'
+  direction: 'asc' | 'desc'
+}
+
+export const DEFAULT_OVERVIEW_SORT: DemographicOverviewSort = {
+  column: 'id',
+  direction: 'desc',
+}
+
 export type DemographicAnswerCount = {
   answerId: number
   answer: string
@@ -125,7 +135,6 @@ async function retryAllocatedInsert(
   }
 }
 
-
 // User ids per `in.(...)` filter when querying by a study's participants; UUIDs
 // are long, so larger batches risk exceeding request URL limits.
 const USER_ID_BATCH = 150
@@ -174,7 +183,10 @@ function applyDateRange<Q extends DateFilterable<Q>>(
 ): Q {
   let result = query
   if (filters.fromDate)
-    result = result.gte('created_datetime_utc', `${filters.fromDate}T00:00:00.000Z`)
+    result = result.gte(
+      'created_datetime_utc',
+      `${filters.fromDate}T00:00:00.000Z`
+    )
   if (filters.toDate)
     result = result.lt('created_datetime_utc', nextDay(filters.toDate))
   return result
@@ -606,7 +618,8 @@ export class DemographicsService {
     if (!questionIds.length && !answerIds.length) return []
 
     const filters = []
-    if (questionIds.length) filters.push(`question_id.in.(${questionIds.join(',')})`)
+    if (questionIds.length)
+      filters.push(`question_id.in.(${questionIds.join(',')})`)
     if (answerIds.length) filters.push(`answer_id.in.(${answerIds.join(',')})`)
     const { data, error } = await client
       .from('demographic_answer_question_mapping')
@@ -619,15 +632,19 @@ export class DemographicsService {
 
   /**
    * One page of user responses joined to their question, answer and user.
-   * Without a study, filtering and paging run in the database. With a study,
-   * its participant list can be too long for one request, so responses are
-   * fetched in batches of participants and paged here.
+   * Without a study and sorted by Id, filtering and paging run in the
+   * database. With a study, its participant list can be too long for one
+   * request, so responses are fetched in batches of participants and paged
+   * here. Responses have no database link to profiles, so sorting by user
+   * name also fetches every match and sorts and pages here.
    */
   static async searchResponses(
     filters: DemographicOverviewFilters,
     page: number,
-    pageSize: number
+    pageSize: number,
+    sort: DemographicOverviewSort = DEFAULT_OVERVIEW_SORT
   ): Promise<{ rows: DemographicOverviewRow[]; total: number }> {
+    const ascending = sort.direction === 'asc'
     const empty = { rows: [], total: 0 }
     const search = filters.search.trim()
     const userTerm = filters.user.trim()
@@ -657,8 +674,7 @@ export class DemographicsService {
       let query = requireClient()
         .from('demographic_user_responses')
         .select(RESPONSE_SELECT, withCount ? { count: 'exact' } : {})
-      if (!filters.includeRemoved)
-        query = query.eq('mapping.is_deleted', false)
+      if (!filters.includeRemoved) query = query.eq('mapping.is_deleted', false)
       if (filters.questionId !== null)
         query = query.eq('mapping.question_id', filters.questionId)
       if (filters.answerId !== null)
@@ -667,7 +683,9 @@ export class DemographicsService {
       if (search) {
         const or: string[] = []
         if (searchMappingIds.length)
-          or.push(`answer_question_mapping_id.in.(${searchMappingIds.join(',')})`)
+          or.push(
+            `answer_question_mapping_id.in.(${searchMappingIds.join(',')})`
+          )
         if (searchProfileIds.length)
           or.push(`user_id.in.(${searchProfileIds.join(',')})`)
         if (searchResponseId !== null) or.push(`id.eq.${searchResponseId}`)
@@ -676,49 +694,82 @@ export class DemographicsService {
       return query
     }
 
+    const from = Math.max(0, page - 1) * pageSize
     let pageRows: ResponseQueryRow[]
     let total: number
-    if (participantIds === null) {
+    let profiles: Map<string, DemographicProfile> | null = null
+    if (participantIds === null && sort.column === 'id') {
       let query = buildQuery(true)
       if (userIds) query = query.in('user_id', userIds)
-      const from = Math.max(0, page - 1) * pageSize
       const { data, error, count } = await query
-        .order('id', { ascending: false })
+        .order('id', { ascending })
         .range(from, from + pageSize - 1)
       if (error) throw error
       pageRows = data
       total = count ?? 0
     } else {
-      const participantSet = new Set(participantIds)
-      const scopedUserIds = userIds
-        ? userIds.filter((id) => participantSet.has(id))
-        : participantIds
-      if (!scopedUserIds.length) return empty
-      const all = (
-        await Promise.all(
-          chunk(scopedUserIds, USER_ID_BATCH).map((batch) =>
-            fetchAllPages((from, to) =>
-              buildQuery(false)
-                .in('user_id', batch)
-                .order('id', { ascending: false })
-                .range(from, to)
+      let all: ResponseQueryRow[]
+      if (participantIds === null) {
+        all = await fetchAllPages((rangeFrom, rangeTo) => {
+          let query = buildQuery(false)
+          if (userIds) query = query.in('user_id', userIds)
+          return query
+            .order('id', { ascending: false })
+            .range(rangeFrom, rangeTo)
+        })
+      } else {
+        const participantSet = new Set(participantIds)
+        const scopedUserIds = userIds
+          ? userIds.filter((id) => participantSet.has(id))
+          : participantIds
+        if (!scopedUserIds.length) return empty
+        all = (
+          await Promise.all(
+            chunk(scopedUserIds, USER_ID_BATCH).map((batch) =>
+              fetchAllPages((rangeFrom, rangeTo) =>
+                buildQuery(false)
+                  .in('user_id', batch)
+                  .order('id', { ascending: false })
+                  .range(rangeFrom, rangeTo)
+              )
             )
           )
+        ).flat()
+      }
+
+      const sign = ascending ? 1 : -1
+      if (sort.column === 'user') {
+        profiles = await this.profilesById(all.map((row) => row.user_id))
+        const names = new Map(
+          [...new Set(all.map((row) => row.user_id))].map((userId) => [
+            userId,
+            profileDisplayName(profiles?.get(userId)) ?? userId,
+          ])
         )
-      ).flat()
-      all.sort((left, right) => right.id - left.id)
-      const from = Math.max(0, page - 1) * pageSize
+        all.sort(
+          (left, right) =>
+            sign *
+              (names.get(left.user_id) ?? '').localeCompare(
+                names.get(right.user_id) ?? '',
+                undefined,
+                { sensitivity: 'base', numeric: true }
+              ) ||
+            // Keep one user's responses together, newest first.
+            right.id - left.id
+        )
+      } else {
+        all.sort((left, right) => sign * (left.id - right.id))
+      }
       pageRows = all.slice(from, from + pageSize)
       total = all.length
     }
 
-    const profiles = await this.profilesById(
-      pageRows.map((row) => row.user_id)
-    )
+    profiles ??= await this.profilesById(pageRows.map((row) => row.user_id))
+    const profileMap = profiles
     return {
       total,
       rows: pageRows.map((row) => {
-        const profile = profiles.get(row.user_id)
+        const profile = profileMap.get(row.user_id)
         return {
           id: row.id,
           userId: row.user_id,
@@ -729,7 +780,8 @@ export class DemographicsService {
             row.mapping.question?.question ??
             `Question ${row.mapping.question_id}`,
           answerId: row.mapping.answer_id,
-          answer: row.mapping.answer?.answer ?? `Answer ${row.mapping.answer_id}`,
+          answer:
+            row.mapping.answer?.answer ?? `Answer ${row.mapping.answer_id}`,
           mappingId: row.mapping.id,
           mappingRemoved: row.mapping.is_deleted,
           answeredAt: row.created_datetime_utc,
@@ -753,7 +805,9 @@ export class DemographicsService {
     const client = requireClient()
     let mappingQuery = client
       .from('demographic_answer_question_mapping')
-      .select('id, answer_id, display_order, is_deleted, answer:demographic_answers(answer)')
+      .select(
+        'id, answer_id, display_order, is_deleted, answer:demographic_answers(answer)'
+      )
       .eq('question_id', questionId)
       .order('display_order')
       .order('id')
@@ -868,7 +922,9 @@ export class DemographicsService {
       fetchAllPages((from, to) =>
         client
           .from('study_caption_vote_events')
-          .select('id, profile_id, created_datetime_utc, study_caption_mappings!inner(study_id)')
+          .select(
+            'id, profile_id, created_datetime_utc, study_caption_mappings!inner(study_id)'
+          )
           .eq('study_caption_mappings.study_id', studyId)
           .order('id')
           .range(from, to)

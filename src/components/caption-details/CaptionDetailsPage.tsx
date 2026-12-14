@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaptionDetails } from "@/types/captions";
 import { CaptionService } from "@/services/captions.service";
+import { StudyResultsService } from "@/services/study-results.service";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -108,11 +109,21 @@ export default function CaptionDetailsPage({ captionId }: CaptionDetailsPageProp
     };
   }, [captionId]);
 
+  // Funny ratings out of everyone who saw the caption in a study.
+  // undefined while loading, null if it could not be loaded.
+  const [funnyStats, setFunnyStats] = useState<{ funny: number; viewers: number } | null | undefined>(undefined);
+  useEffect(() => {
+    if (!captionId) return;
+    const controller = new AbortController();
+    setFunnyStats(undefined);
+    StudyResultsService.getCaptionFunnyStats(captionId, controller.signal)
+      .then((stats) => { if (!controller.signal.aborted) setFunnyStats(stats); })
+      .catch(() => { if (!controller.signal.aborted) setFunnyStats(null); });
+    return () => controller.abort();
+  }, [captionId]);
+
   const profileName = useMemo(() => formatProfileName(caption), [caption]);
   const imageUrl = caption?.images?.url ?? null;
-  const shareCount = caption?.share_count ?? 0;
-  const likeCount = caption?.like_count ?? 0;
-  const dislikeCount = caption?.dislike_count ?? 0;
   const humorFlavorId = caption?.humor_flavors?.id ?? caption?.humor_flavor_id ?? null;
   const humorFlavorLabel = caption?.humor_flavors?.slug
     ? `${caption.humor_flavors.slug} (${caption.humor_flavors.id})`
@@ -223,8 +234,45 @@ export default function CaptionDetailsPage({ captionId }: CaptionDetailsPageProp
                 ))}
               </div>
 
-              <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
-                <div className="space-y-4">
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                <div className="min-w-0">
+                  <Card className="flex h-full flex-col border border-border/60 bg-muted/20 animate-in fade-in-0">
+                    <CardContent className="flex flex-1 flex-col p-0 overflow-hidden">
+                      <div className="flex items-center justify-between px-4 py-3 border-b border-border/60">
+                        <div>
+                          <h3 className="text-base font-semibold">Image</h3>
+                          <p className="text-xs text-muted-foreground break-all">
+                            Image ID: <span className="text-foreground">{caption.image_id}</span>
+                          </p>
+                        </div>
+                        {caption.image_id ? (
+                          <Button variant="ghost" size="sm" asChild>
+                            <Link href={`/image/${caption.image_id}`}>
+                              Open Image
+                            </Link>
+                          </Button>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-1 items-center justify-center bg-muted/30 p-3">
+                        {!imageError && imageUrl ? (
+                          <img
+                            src={imageUrl}
+                            alt={`Caption ${caption.id} image`}
+                            className="max-h-[22rem] w-auto max-w-full rounded-md object-contain"
+                            onError={() => setImageError(true)}
+                          />
+                        ) : (
+                          <div className="flex min-h-[200px] w-full items-center justify-center bg-muted/40">
+                            <p className="text-sm text-muted-foreground">
+                              {imageUrl ? "Failed to load image" : "Image unavailable"}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                </div>
+                <div className="flex min-w-0 flex-col gap-4">
                   <Card className="border border-border/60 bg-muted/20 animate-in fade-in-0">
                     <CardContent className="p-4 space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -250,91 +298,62 @@ export default function CaptionDetailsPage({ captionId }: CaptionDetailsPageProp
                       </p>
                     </CardContent>
                   </Card>
-
-                  {metadata && Object.keys(metadata).length > 0 ? (
-                    <Card className="border border-border/60 bg-muted/20 animate-in fade-in-0">
-                      <CardContent className="p-4 space-y-2">
-                        <h3 className="text-base font-semibold">Metadata</h3>
-                        <p className="text-xs text-muted-foreground">
-                          Extra fields attached when this caption was created.
-                        </p>
-                        <pre className="overflow-x-auto rounded bg-background/70 p-3 text-xs font-mono leading-relaxed">
-                          {JSON.stringify(metadata, null, 2)}
-                        </pre>
-                      </CardContent>
-                    </Card>
-                  ) : null}
-
                   <Card className="border border-border/60 bg-muted/20 animate-in fade-in-0">
-                    <CardContent className="p-0 overflow-hidden">
-                      <div className="flex items-center justify-between px-4 py-3 border-b border-border/60">
-                        <div>
-                          <h3 className="text-base font-semibold">Image</h3>
-                          <p className="text-xs text-muted-foreground break-all">
-                            Image ID: <span className="text-foreground">{caption.image_id}</span>
+                    <CardContent className="p-4 space-y-3">
+                      <h3 className="text-base font-semibold">Funny ratings</h3>
+                      {funnyStats === undefined ? (
+                        <p className="text-sm text-muted-foreground">Loading…</p>
+                      ) : funnyStats === null ? (
+                        <p className="text-sm text-muted-foreground">Ratings unavailable.</p>
+                      ) : funnyStats.viewers === 0 ? (
+                        <p className="text-sm text-muted-foreground">Not seen in any study yet.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          <p className="text-2xl font-semibold tabular-nums">
+                            {funnyStats.funny.toLocaleString()}
+                            <span className="text-base font-normal text-muted-foreground"> of {funnyStats.viewers.toLocaleString()} viewers</span>
+                          </p>
+                          <div aria-hidden="true" className="h-2 overflow-hidden rounded-full bg-muted">
+                            <div className="h-full rounded-full bg-primary transition-all duration-500"
+                              style={{ width: `${funnyStats.funny / funnyStats.viewers * 100}%` }} />
+                          </div>
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {(funnyStats.funny / funnyStats.viewers * 100).toFixed(1)}% rated it Funny
                           </p>
                         </div>
-                        {caption.image_id ? (
-                          <Button variant="ghost" size="sm" asChild>
-                            <Link href={`/image/${caption.image_id}`}>
-                              Open Image
-                            </Link>
-                          </Button>
-                        ) : null}
-                      </div>
-                      <div className="bg-black/90 flex items-center justify-center min-h-[260px]">
-                        {!imageError && imageUrl ? (
-                          <img
-                            src={imageUrl}
-                            alt={`Caption ${caption.id} image`}
-                            className="w-full h-full object-contain"
-                            onError={() => setImageError(true)}
-                          />
-                        ) : (
-                          <div className="flex items-center justify-center h-full w-full bg-muted/40">
-                            <p className="text-sm text-muted-foreground">
-                              {imageUrl ? "Failed to load image" : "Image unavailable"}
-                            </p>
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </CardContent>
                   </Card>
-                </div>
-
-                <div className="space-y-4">
-                  <Card className="border border-border/60 bg-muted/20 animate-in fade-in-0">
+                  <Card className="flex-1 border border-border/60 bg-muted/20 animate-in fade-in-0">
                     <CardContent className="p-4 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <h3 className="text-base font-semibold">Metadata</h3>
-                        <Badge variant="secondary" className="font-sans bg-muted/50 text-muted-foreground">
-                          Profile: {profileName}
-                        </Badge>
-                      </div>
+                      <h3 className="text-base font-semibold">Details</h3>
                       <dl className="space-y-3 text-sm">
-                        <div className="grid gap-1 sm:grid-cols-[150px_1fr]">
-                          <dt className="text-muted-foreground font-sans">Profile ID</dt>
-                          <dd className="text-foreground font-medium break-all">{caption.profile_id}</dd>
+                        <div className="grid gap-1 sm:grid-cols-[130px_1fr]">
+                          <dt className="text-muted-foreground font-sans">Profile</dt>
+                          <dd className="text-foreground font-medium">
+                            {profileName}
+                            <span className="block break-all text-xs font-normal text-muted-foreground">{caption.profile_id}</span>
+                          </dd>
                         </div>
-                        <div className="grid gap-1 sm:grid-cols-[150px_1fr]">
+                        <div className="grid gap-1 sm:grid-cols-[130px_1fr]">
                           <dt className="text-muted-foreground font-sans">Created</dt>
                           <dd className="text-foreground font-medium">
                             {formatDateTime(caption.created_datetime_utc, timeZone)}
                           </dd>
                         </div>
-                        <div className="grid gap-1 sm:grid-cols-[150px_1fr]">
+                        <div className="grid gap-1 sm:grid-cols-[130px_1fr]">
                           <dt className="text-muted-foreground font-sans">Modified</dt>
                           <dd className="text-foreground font-medium">
                             {formatDateTime(caption.modified_datetime_utc, timeZone)}
                           </dd>
                         </div>
-                        <div className="grid gap-1 sm:grid-cols-[150px_1fr]">
+                        <div className="grid gap-1 sm:grid-cols-[130px_1fr]">
                           <dt className="text-muted-foreground font-sans">Caption Request</dt>
                           <dd className="text-foreground font-medium">
                             {caption.caption_request_id ?? "-"}
                           </dd>
                         </div>
-                        <div className="grid gap-1 sm:grid-cols-[150px_1fr]">
+                        <div className="grid gap-1 sm:grid-cols-[130px_1fr]">
                           <dt className="text-muted-foreground font-sans">Humor Flavor</dt>
                           <dd className="flex items-center gap-2 text-foreground font-medium">
                             <span>{humorFlavorLabel}</span>
@@ -351,56 +370,34 @@ export default function CaptionDetailsPage({ captionId }: CaptionDetailsPageProp
                             ) : null}
                           </dd>
                         </div>
-                        <div className="grid gap-1 sm:grid-cols-[150px_1fr]">
-                          <dt className="text-muted-foreground font-sans">Image Url</dt>
-                          <dd className="text-foreground font-medium break-all">
-                            {imageUrl ? (
-                              <a
-                                href={imageUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-primary hover:underline"
-                              >
-                                {imageUrl}
-                              </a>
-                            ) : (
-                              "-"
-                            )}
-                          </dd>
-                        </div>
                       </dl>
-                    </CardContent>
-                  </Card>
-
-                  <Card className="border border-border/60 bg-muted/20 animate-in fade-in-0">
-                    <CardContent className="p-4 space-y-3">
-                      <h3 className="text-base font-semibold">Engagement</h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div className="rounded-lg border border-border/60 bg-background p-3">
-                          <p className="text-xs text-muted-foreground">Likes</p>
-                          <p className="text-2xl font-semibold">{likeCount.toLocaleString()}</p>
-                        </div>
-                        <div className="rounded-lg border border-border/60 bg-background p-3">
-                          <p className="text-xs text-muted-foreground">Dislikes</p>
-                          <p className="text-2xl font-semibold">{dislikeCount.toLocaleString()}</p>
-                        </div>
-                        <div className="rounded-lg border border-border/60 bg-background p-3">
-                          <p className="text-xs text-muted-foreground">Shares</p>
-                          <p className="text-2xl font-semibold">{shareCount.toLocaleString()}</p>
-                        </div>
-                      </div>
                     </CardContent>
                   </Card>
                 </div>
               </div>
 
+              {metadata && Object.keys(metadata).length > 0 ? (
+                    <Card className="border border-border/60 bg-muted/20 animate-in fade-in-0">
+                      <CardContent className="p-4 space-y-2">
+                        <h3 className="text-base font-semibold">Metadata</h3>
+                        <p className="text-xs text-muted-foreground">
+                          Extra fields attached when this caption was created.
+                        </p>
+                        <pre className="whitespace-pre-wrap break-all rounded bg-background/70 p-3 text-xs font-mono leading-relaxed">
+                          {JSON.stringify(metadata, null, 2)}
+                        </pre>
+                      </CardContent>
+                    </Card>
+              ) : null}
+
+              {llmResponses.length > 0 ? (
+              <>
               <Separator />
 
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h3 className="text-base font-semibold">LLM Responses</h3>
                 </div>
-                {llmResponses.length > 0 ? (
                   <div className="space-y-3">
                     {llmResponses.map((response) => (
                       <Card
@@ -487,12 +484,9 @@ export default function CaptionDetailsPage({ captionId }: CaptionDetailsPageProp
                       </Card>
                     ))}
                   </div>
-                ) : (
-                  <div className="rounded-lg border border-border/60 bg-muted/20 p-4 text-sm text-muted-foreground">
-                    No LLM responses recorded for this caption.
-                  </div>
-                )}
               </div>
+              </>
+              ) : null}
             </div>
           )}
         </CardContent>

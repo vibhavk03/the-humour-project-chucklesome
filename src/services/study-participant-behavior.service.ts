@@ -1,6 +1,12 @@
 import { supabase } from '@/utils/supabase/client'
 import type { Database } from '@/types/supabase'
 import { studyRatingCategory } from '@/services/study-results.service'
+import { flagCarelessParticipants, type CarelessParticipant } from '@/services/study-careless'
+import { MAX_PLAUSIBLE_MS, percentile } from '@/utils/study-timing'
+
+export { MAX_PLAUSIBLE_MS, percentile }
+
+export type FlaggedParticipant = CarelessParticipant & { name: string | null; email: string | null }
 
 type Tables = Database['public']['Tables']
 export type InputMethod = Database['public']['Enums']['study_vote_input_method']
@@ -14,9 +20,6 @@ export type BehaviorNavigation = Pick<Tables['study_caption_navigation_events'][
   'id' | 'caption_id' | 'profile_id' | 'study_caption_mapping_id' | 'time_to_next_caption_ms' | 'input_method'>
 export type BehaviorParticipation = Pick<Tables['study_participations']['Row'], 'profile_id' | 'started_at' | 'ended_at'>
 
-// Intervals outside this range are treated as implausible (idle tabs, clock
-// skew) and excluded from timing summaries, but reported as excluded.
-export const MAX_PLAUSIBLE_MS = 10 * 60 * 1000
 
 export type TimingSummary = {
   events: number
@@ -53,14 +56,7 @@ export type ParticipantBehavior = {
   inputMethods: Array<{ method: InputMethod; votes: number; percent: number }>
   revisions: { pairsWithMultipleEvents: number; changedCategory: number; ratedPairs: number }
   activity: Array<{ day: string; ratings: number; raters: number }>
-}
-
-export function percentile(sorted: number[], p: number): number | null {
-  if (!sorted.length) return null
-  const rank = (sorted.length - 1) * p
-  const low = Math.floor(rank)
-  const high = Math.ceil(rank)
-  return sorted[low] + (sorted[high] - sorted[low]) * (rank - low)
+  flagged: FlaggedParticipant[]
 }
 
 export function summarizeTiming(values: Array<number | null>): TimingSummary {
@@ -206,6 +202,8 @@ export function buildParticipantBehavior(input: {
     revisions: { pairsWithMultipleEvents, changedCategory, ratedPairs: pairs.size },
     activity: [...days.entries()].sort(([a], [b]) => a.localeCompare(b))
       .map(([day, entry]) => ({ day, ratings: entry.ratings, raters: entry.raters.size })),
+    flagged: flagCarelessParticipants(input.mappings, input.votes, input.navigation)
+      .map(person => ({ ...person, name: null, email: null })),
   }
 }
 
@@ -224,6 +222,31 @@ async function fetchAll<T>(load: (from: number, to: number) => PromiseLike<{ dat
     rows.push(...(data ?? []))
     if (!data || data.length < PAGE_SIZE) return rows
   }
+}
+
+// Names and emails for flagged participants, read with the admin's own session.
+// A failed lookup leaves the profile ID as the only identifier.
+async function withProfiles(flagged: FlaggedParticipant[], signal: AbortSignal): Promise<FlaggedParticipant[]> {
+  if (!flagged.length || !supabase) return flagged
+  const client = supabase
+  const profiles = new Map<string, { email: string | null; first_name: string | null; last_name: string | null }>()
+  try {
+    const ids = flagged.map(person => person.profileId)
+    for (let start = 0; start < ids.length; start += 100) {
+      const { data, error } = await client.from('profiles').select('id, email, first_name, last_name')
+        .in('id', ids.slice(start, start + 100)).abortSignal(signal)
+      if (error) throw error
+      for (const row of data ?? []) profiles.set(row.id, row)
+    }
+  } catch {
+    signal.throwIfAborted()
+    return flagged
+  }
+  return flagged.map(person => {
+    const profile = profiles.get(person.profileId)
+    const name = [profile?.first_name, profile?.last_name].filter(Boolean).join(' ').trim()
+    return { ...person, name: name || null, email: profile?.email ?? null }
+  })
 }
 
 export const StudyParticipantBehaviorService = {
@@ -259,6 +282,8 @@ export const StudyParticipantBehaviorService = {
       participations = null
     }
     signal.throwIfAborted()
-    return buildParticipantBehavior({ mappings, votes, navigation, participations, timeZone })
+    const behavior = buildParticipantBehavior({ mappings, votes, navigation, participations, timeZone })
+    behavior.flagged = await withProfiles(behavior.flagged, signal)
+    return behavior
   },
 }
