@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   ArrowRight,
-  CalendarClock,
   ExternalLink,
   Plus,
   Search,
@@ -128,6 +127,8 @@ const toIsoOrNull = (value: string, timeZone: string) => {
   return new Date(utcGuess.getTime() + diffMs).toISOString()
 }
 
+const STUDIES_PAGE_SIZE = 30
+
 const getStudyLabel = (study: Study) =>
   study.slug?.trim() ? study.slug : `Study ${study.id}`
 
@@ -138,6 +139,7 @@ export default function StudiesPage() {
   const [studies, setStudies] = useState<Study[]>([])
   const [isLoadingStudies, setIsLoadingStudies] = useState(true)
   const [studySearch, setStudySearch] = useState('')
+  const [studyPage, setStudyPage] = useState(1)
   const [minimumRatingEvents, setMinimumRatingEvents] = useState(0)
   const [ratingCounts, setRatingCounts] = useState<Record<number, number>>({})
   const [ratingCountsLoading, setRatingCountsLoading] = useState(true)
@@ -252,10 +254,11 @@ export default function StudiesPage() {
     minimumRatingEvents,
     countsReady,
   ])
-  const currentlyShownStudy = useMemo(
-    () => StudiesService.getCurrentlyShownStudy(studies),
-    [studies]
-  )
+  // Clamp, so a refresh or filter that shrinks the list never leaves an empty page.
+  const studyPages = Math.max(1, Math.ceil(filteredStudies.length / STUDIES_PAGE_SIZE))
+  const safeStudyPage = Math.min(studyPage, studyPages)
+  const firstStudyIndex = (safeStudyPage - 1) * STUDIES_PAGE_SIZE
+  const visibleStudies = filteredStudies.slice(firstStudyIndex, firstStudyIndex + STUDIES_PAGE_SIZE)
 
   const resetNewStudyForm = () => {
     setNewStudySlug('')
@@ -431,131 +434,6 @@ export default function StudiesPage() {
         </Button>
       </div>
 
-      <section aria-labelledby="current-study-heading">
-        <div className="mb-3 flex items-center gap-2">
-          <CalendarClock className="h-5 w-5 text-primary" aria-hidden="true" />
-          <h2
-            id="current-study-heading"
-            className="text-xl font-semibold tracking-tight"
-          >
-            Current study active
-          </h2>
-        </div>
-
-        {isLoadingStudies ? (
-          <Card className="animate-in fade-in-0 slide-in-from-bottom-2">
-            <CardContent className="flex min-h-32 items-center justify-center p-6">
-              <div className="text-center">
-                <div className="mx-auto mb-2 h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                <p className="text-sm text-muted-foreground">
-                  Loading active study...
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        ) : currentlyShownStudy ? (
-          <Card
-            role="link"
-            tabIndex={0}
-            aria-label={`View ${getStudyLabel(currentlyShownStudy)}`}
-            onClick={() => router.push(`/study/${currentlyShownStudy.id}`)}
-            onKeyDown={(event) => {
-              if (event.target !== event.currentTarget) return
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault()
-                router.push(`/study/${currentlyShownStudy.id}`)
-              }
-            }}
-            className="group cursor-pointer overflow-hidden border-2 border-emerald-500 bg-emerald-50/60 shadow-sm transition-all hover:border-emerald-600 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 animate-in fade-in-0 slide-in-from-bottom-2 dark:border-emerald-600 dark:bg-emerald-950/20 dark:hover:border-emerald-500"
-          >
-            <CardContent className="p-0">
-              <div className="flex flex-col gap-5 p-5 lg:flex-row lg:items-center lg:justify-between">
-                <div className="min-w-0 space-y-3">
-                  <Badge className="bg-emerald-600 font-sans text-white hover:bg-emerald-600">
-                    THIS IS THE ACTIVE STUDY
-                  </Badge>
-                  <div>
-                    <h3 className="text-left text-2xl font-semibold tracking-tight group-hover:underline group-hover:underline-offset-4">
-                      {getStudyLabel(currentlyShownStudy)}
-                    </h3>
-                    <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-                      {currentlyShownStudy.description ||
-                        'No description provided.'}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-                    <p>
-                      <span className="font-medium">Id:</span>{' '}
-                      <span className="text-muted-foreground">
-                        {currentlyShownStudy.id}
-                      </span>
-                    </p>
-                    <p>
-                      <span className="font-medium">Start:</span>{' '}
-                      <span className="text-muted-foreground">
-                        {formatDateTime(
-                          currentlyShownStudy.start_datetime_utc,
-                          timeZone
-                        )}
-                      </span>
-                    </p>
-                    <p>
-                      <span className="font-medium">End:</span>{' '}
-                      <span className="text-muted-foreground">
-                        {formatDateTime(
-                          currentlyShownStudy.end_datetime_utc,
-                          timeZone
-                        )}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  <Button variant="outline" asChild>
-                    <a
-                      href={getStudySiteUrl(currentlyShownStudy.id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      Open public study
-                      <ExternalLink
-                        className="ml-2 h-4 w-4"
-                        aria-hidden="true"
-                      />
-                    </a>
-                  </Button>
-                  <CopyStudyLinkButton
-                    url={getStudySiteUrl(currentlyShownStudy.id)}
-                  />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card className="border-dashed animate-in fade-in-0 slide-in-from-bottom-2">
-            <CardContent className="flex min-h-32 items-center justify-center p-6 text-center">
-              <div>
-                <p className="text-lg font-medium">No study active.</p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Make a study public and set its schedule to include the
-                  current time.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-      </section>
-
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight">All studies</h2>
-          <p className="text-sm text-muted-foreground">
-            Browse and manage every study.
-          </p>
-        </div>
-      </div>
-
       <Card className="animate-in fade-in-0 slide-in-from-bottom-2">
         <CardContent className="p-4 space-y-4">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
@@ -564,7 +442,7 @@ export default function StudiesPage() {
               <Input
                 placeholder="Search studies..."
                 value={studySearch}
-                onChange={(e) => setStudySearch(e.target.value)}
+                onChange={(e) => { setStudySearch(e.target.value); setStudyPage(1) }}
                 className="pl-9 bg-background"
               />
             </div>
@@ -584,11 +462,12 @@ export default function StudiesPage() {
                   max={ratingSteps.length - 1}
                   step={1}
                   value={ratingStepIndex}
-                  onChange={(event) =>
+                  onChange={(event) => {
                     setMinimumRatingEvents(
                       ratingSteps[Number(event.target.value)]
                     )
-                  }
+                    setStudyPage(1)
+                  }}
                   disabled={!countsReady}
                   aria-valuetext={
                     minimumRatingEvents === 0
@@ -606,6 +485,9 @@ export default function StudiesPage() {
                   ? 'All'
                   : `${minimumRatingEvents.toLocaleString()}+`}
               </span>
+              <span role="status" className="shrink-0 whitespace-nowrap text-sm text-muted-foreground tabular-nums">
+                {filteredStudies.length} {filteredStudies.length === 1 ? 'study matches' : 'studies match'}
+              </span>
             </div>
             <div className="flex shrink-0 items-center gap-3">
               <Button
@@ -617,9 +499,6 @@ export default function StudiesPage() {
               >
                 Refresh counts
               </Button>
-              <Badge variant="secondary" className="whitespace-nowrap font-sans" role="status">
-                {filteredStudies.length} of {studies.length} studies
-              </Badge>
             </div>
           </div>
           {!countsReady && !ratingCountsError && !isLoadingStudies && (
@@ -692,7 +571,7 @@ export default function StudiesPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredStudies.map((study) => (
+                    visibleStudies.map((study) => (
                       <tr
                         key={study.id}
                         className="hover:bg-muted/50 transition-colors animate-in fade-in-0 cursor-pointer"
@@ -803,6 +682,22 @@ export default function StudiesPage() {
               </table>
             </div>
           </div>
+          {studyPages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+              <span>
+                Showing {firstStudyIndex + 1}–{Math.min(firstStudyIndex + STUDIES_PAGE_SIZE, filteredStudies.length)} of {filteredStudies.length} studies
+              </span>
+              <div className="flex items-center gap-3">
+                <Button variant="outline" size="sm" disabled={safeStudyPage === 1} onClick={() => setStudyPage(safeStudyPage - 1)}>
+                  Previous
+                </Button>
+                <span>Page {safeStudyPage} of {studyPages}</span>
+                <Button variant="outline" size="sm" disabled={safeStudyPage === studyPages} onClick={() => setStudyPage(safeStudyPage + 1)}>
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
